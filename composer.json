@@ -1,0 +1,13 @@
+{
+    "name": "authika/authika-php",
+    "description": "Scoped PHP client for Authika synthetic sign-ins",
+    "license": "Apache-2.0",
+    "type": "library",
+    "require": {
+        "php": "^8.2",
+        "ext-openssl": "*",
+        "firebase/php-jwt": "7.3.1"
+    },
+    "autoload": {"psr-4": {"Authika\\": "src/"}},
+    "scripts": {"test": "@php tests/unit.php"}
+}
