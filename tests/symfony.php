@@ -145,7 +145,9 @@ foreach (['west-admin:' . $secret, 'platform:' . $secret] as $foreign) {
 }
 expect($requests() === [], 'symfony refuses foreign credentials locally');
 
+$_ENV['AUTHIKA_TEST_NAME'] = 'east-admin';
 foreach (['literal credential' => ['realm' => 'east', 'admin_credential' => $credential],
+    'partly literal credential' => ['realm' => 'east', 'admin_credential' => '%env(AUTHIKA_TEST_NAME)%:' . $secret],
     'unknown realm' => ['realm' => 'other'], 'missing realm' => [], 'timeout' => ['realm' => 'east', 'timeout' => 11]]
     as $name => $config) {
     try {

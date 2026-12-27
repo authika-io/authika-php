@@ -149,8 +149,8 @@ $subject = $this->signIn->finish($request->getSession(), $tokens);
 - Resolve users by the pair of configured issuer and verified subject.
 - Requests share public keys and the lookup cooldown through the cache pool.
   Whoever can write to that pool controls sign-in.
-- Inject `Authika\Admin` to manage users and clients. The credential must
-  come from an environment variable, because Symfony writes literal
+- Inject `Authika\Admin` to manage users and clients. The whole credential
+  must come from one environment variable, because Symfony writes literal
   configuration to its cache directory. Credentials of another realm are
   refused.
 

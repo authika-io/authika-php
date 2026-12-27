@@ -45,10 +45,8 @@ final class AuthikaBundle extends AbstractBundle
             return;
         }
         // Symfony writes literal configuration to its cache directory in plain text.
-        $variables = [];
-        $builder->resolveEnvPlaceholders($credential, null, $variables);
-        if ($variables === []) {
-            throw new InvalidArgumentException('Set authika.admin_credential from an environment variable.');
+        if (!preg_match('/^%env\([^()%]+\)%$/D', (string) $builder->resolveEnvPlaceholders($credential))) {
+            throw new InvalidArgumentException('Set all of authika.admin_credential from one environment variable.');
         }
         $services->set(Admin::class)->args([$config['realm'], $credential, $config['timeout']]);
     }
