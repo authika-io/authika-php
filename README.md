@@ -20,17 +20,18 @@ composer require authika/authika-php:dev-main
 
 Verify state, browser binding, issuer and PKCE in your callback handler.
 Atomically consume the server-side transaction before exchanging its code.
-Load the public JWKS from the configured realm's trusted snapshot. Never
-accept keys, issuer or audience from the callback. Use only tokens obtained
+Never accept keys, issuer or audience from the callback. Use only tokens obtained
 directly from the token endpoint.
 
 ```php
+use Authika\KeyCache;
 use Authika\Login;
 
+$eastKeys = new KeyCache('http://127.0.0.1:8081/east');
 $login = new Login(
     'http://127.0.0.1:8081/east',
     'east-web',
-    $trustedEastJwks,
+    $eastKeys,
     $pendingNonce,
     timeout: 3.0
 );
@@ -44,6 +45,62 @@ disabled. The timeout applies to socket operations. Bound total execution
 time separately. A failure consumes the login. Require fresh authorization
 instead of retrying the same callback. Do not log request data or traces.
 
+## Key rotation
+
+Keys are cached for 60 seconds. Lookups start at most every five
+seconds, also for unknown key IDs, and concurrent callers share one. Both keys
+of a rotation are accepted. An outage leaves unexpired keys usable, and an
+empty or malformed key set clears the cache at once, so sign-in fails closed.
+A revoked key can stay trusted for up to 60 seconds when nothing triggers a
+lookup.
+
+PHP forgets objects between requests, so give the cache a shared store. The
+closures receive and return a plain array. Protect that store like
+configuration, because whoever can write to it controls sign-in. Simultaneous
+requests with an empty store can each start one lookup.
+
+```php
+// $pool is any PSR-6 pool, such as Symfony's cache.app.
+$eastKeys = new KeyCache(
+    'http://127.0.0.1:8081/east',
+    load: fn () => $pool->getItem('authika.east')->get(),
+    save: fn (array $state) => $pool->save($pool->getItem('authika.east')->set($state)->expiresAfter(120)),
+);
+```
+
+You can pass a trusted JWKS array with one or two keys instead to pin them.
+
+## Admin client
+
+The client manages users and clients of one realm in the
+[administration example](https://github.com/authika-io/authika/blob/main/docs/m1-admin.md)
+on port 8082. Read the credential from a protected file and never log it.
+
+```php
+use Authika\Admin;
+
+$users = (new Admin('east', $credential))->users;
+$record = $users->create('alice', 'demo');
+$users->disable('alice', $record['version']);
+foreach ($users->all() as $user) {
+    echo $user['id'], PHP_EOL;
+}
+```
+
+- Use the narrowest credential. `east-view` can only read. The platform
+  operator and credentials of other realms are refused before any request.
+- Pages hold up to 100 records in ID order. A page that does not advance is
+  rejected, so iteration always ends.
+- Reads and listings are tried at most three times with a short backoff.
+  Writes are sent once. After `unavailable` a write may
+  have been applied, so read the record before trying again.
+- `AdminException::$reason` is `invalid`, `unauthorized`, `denied`, `not_found`, `conflict`,
+  `unavailable` or `invalid_response`.
+
+Endpoint, limits and error codes come from the generated contract file. Change
+the [specification](https://github.com/authika-io/authika/tree/main/api)
+and regenerate it instead of editing that file.
+
 ## Symfony integration
 
 Register a stateless service in the application under its usual autowired
@@ -53,18 +110,20 @@ long-lived workers. This example uses a trusted east-only configuration.
 ```php
 namespace App\Security;
 
+use Authika\KeyCache;
 use Authika\Login;
 use Symfony\Component\Security\Core\Exception\AuthenticationException;
 
 final class EastCallback
 {
+    public function __construct(private readonly KeyCache $eastKeys) {}
+
     public function __invoke(
-        array $trustedEastJwks,
         #[\SensitiveParameter] string $expectedNonce,
         #[\SensitiveParameter] array $tokens
     ): string {
         try {
-            $login = new Login('http://127.0.0.1:8081/east', 'east-web', $trustedEastJwks, $expectedNonce);
+            $login = new Login('http://127.0.0.1:8081/east', 'east-web', $this->eastKeys, $expectedNonce);
             return $login->verify($tokens['id_token'] ?? '', $tokens['access_token'] ?? '');
         } catch (\InvalidArgumentException|\RuntimeException|\TypeError) {
             throw new AuthenticationException('Sign-in failed');
@@ -83,15 +142,15 @@ A shared atomic transaction store is required across workers.
 Run `composer install`, `composer test` and `composer audit --locked` in the
 SDK root. The exact JWT dependency version is intentional. Review library
 updates and rerun tests before changing it. The isolated test process
-generates disposable signing keys and simulates a UserInfo outage.
+generates disposable signing keys and starts PHP's development server on
+loopback ports 8081 and 8082, which must be free.
 
 `php tests/live.php` accepts a single synthetic JSON object on stdin with
-`issuer`, `audience`, `nonce`, `jwks`, `id_token` and `access_token`. The
+`issuer`, `audience`, `nonce`, `id_token` and `access_token`. The
 runner checks the fixture subject and rejects reuse. Keep tokens out of
-command arguments and shell history.
+command arguments and shell history. `php tests/live-admin.php` exercises a
+running administration example.
 
-Key rotation uses explicit replacement of the trusted single-key snapshot.
-Discard pending transactions when retiring a key. Automatic key discovery,
-distributed replay prevention, framework session management and admin
-operations are outside this demo. Human security review is required before
+Distributed replay prevention, framework session management and a packaged
+Symfony bundle are outside this demo. Human security review is required before
 extending it to production. Related issue [#150](https://github.com/authika-io/authika/issues/150).

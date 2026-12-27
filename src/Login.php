@@ -3,7 +3,6 @@ declare(strict_types=1);
 
 namespace Authika;
 
-use Firebase\JWT\JWK;
 use Firebase\JWT\JWT;
 use Firebase\JWT\Key;
 use InvalidArgumentException;
@@ -13,13 +12,14 @@ use Throwable;
 /** Single-use callback for one server-held state/PKCE transaction. */
 final class Login
 {
-    private readonly Key $key;
-    private readonly string $kid;
+    /** @var KeyCache|array<string, Key> */
+    private readonly KeyCache|array $keys;
 
+    /** @param KeyCache|array $jwks A cache that follows rotation, or a trusted key set to pin. */
     public function __construct(
         private readonly string $issuer,
         private readonly string $audience,
-        array $jwks,
+        KeyCache|array $jwks,
         #[\SensitiveParameter] private string $nonce,
         private readonly float $timeout = 3.0
     ) {
@@ -32,25 +32,14 @@ final class Login
             throw new InvalidArgumentException('Invalid transaction');
         }
 
-        $keys = $jwks['keys'] ?? null;
-        $key = is_array($keys) && array_keys($keys) === [0] ? $keys[0] : null;
-        if (!is_array($key) || !self::text($key['kid'] ?? null)
-            || ($key['kty'] ?? null) !== 'RSA'
-            || ($key['alg'] ?? 'RS256') !== 'RS256'
-            || ($key['use'] ?? 'sig') !== 'sig'
-            || ($key['key_ops'] ?? ['verify']) !== ['verify']
-            || array_intersect(['d', 'p', 'q', 'dp', 'dq', 'qi', 'oth'], array_keys($key))
-            || !is_string($key['n'] ?? null) || !is_string($key['e'] ?? null)
-            || !preg_match('/^[a-zA-Z0-9_-]{342,1366}$/D', $key['n'])
-            || !preg_match('/^[a-zA-Z0-9_-]{1,12}$/D', $key['e'])) {
-            throw new InvalidArgumentException('Invalid signing key');
-        }
-
-        try {
-            $this->key = JWK::parseKey($key, 'RS256');
-            $this->kid = $key['kid'];
-        } catch (Throwable) {
-            throw new InvalidArgumentException('Invalid signing key');
+        if ($jwks instanceof KeyCache) {
+            if ($jwks->issuer !== $issuer) {
+                throw new InvalidArgumentException('Invalid transaction');
+            }
+            $this->keys = $jwks;
+        } else {
+            $this->keys = KeyCache::import($jwks)
+                ?: throw new InvalidArgumentException('Invalid signing key');
         }
     }
 
@@ -83,14 +72,27 @@ final class Login
         }
 
         try {
+            // Untrusted until the signature is checked. It only selects a published key.
+            $kid = json_decode(JWT::urlsafeB64Decode(strstr($idToken, '.', true) ?: ''), true, 4)['kid'] ?? null;
+        } catch (Throwable) {
+            $kid = null;
+        }
+        if (!self::text($kid)) {
+            throw new RuntimeException('Login rejected');
+        }
+        $key = $this->keys instanceof KeyCache ? $this->keys->find($kid) : $this->keys[$kid] ?? null;
+        if ($key === null) {
+            throw new RuntimeException('Login rejected');
+        }
+        try {
             $header = new \stdClass();
-            $claims = JWT::decode($idToken, $this->key, $header);
+            $claims = JWT::decode($idToken, $key, $header);
         } catch (Throwable) {
             throw new RuntimeException('Login rejected');
         }
         $now = time();
         if (count((array) $header) !== 3 || ($header->typ ?? null) !== 'JWT'
-            || ($header->kid ?? null) !== $this->kid || ($header->alg ?? null) !== 'RS256'
+            || ($header->kid ?? null) !== $kid || ($header->alg ?? null) !== 'RS256'
             || ($claims->iss ?? null) !== $this->issuer || ($claims->aud ?? null) !== $this->audience
             || ($claims->nonce ?? null) !== $nonce || !self::text($claims->sub ?? null)
             || !is_int($claims->iat ?? null) || !is_int($claims->exp ?? null)
@@ -103,24 +105,8 @@ final class Login
 
     private function checkUserInfo(#[\SensitiveParameter] string $token, string $subject): void
     {
-        try {
-            $context = stream_context_create(['http' => [
-                'method' => 'GET',
-                'header' => ['Authorization: Bearer ' . $token, 'Connection: close'],
-                'timeout' => $this->timeout,
-                'follow_location' => 0,
-                'max_redirects' => 0,
-                'ignore_errors' => true,
-            ]]);
-            $body = @file_get_contents($this->issuer . '/userinfo', false, $context, 0, 4097);
-            $headers = function_exists('http_get_last_response_headers')
-                ? http_get_last_response_headers() : $http_response_header;
-            if ($body === false || strlen($body) > 4096
-                || !preg_match('~^HTTP/1\.[01] 200(?: |$)~', $headers[0] ?? '')
-                || json_decode($body, true, 4, JSON_THROW_ON_ERROR) !== ['sub' => $subject]) {
-                throw new RuntimeException();
-            }
-        } catch (Throwable) {
+        $answer = Http::send($this->issuer . '/userinfo', $this->timeout, 4096, $token);
+        if ($answer === null || $answer[0] !== 200 || json_decode($answer[1], true, 4) !== ['sub' => $subject]) {
             throw new RuntimeException('UserInfo rejected or unavailable');
         }
     }

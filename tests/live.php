@@ -5,7 +5,7 @@ require dirname(__DIR__) . '/vendor/autoload.php';
 
 try {
     $data = json_decode(stream_get_contents(STDIN, 32768), true, 12, JSON_THROW_ON_ERROR);
-    $login = new Authika\Login($data['issuer'], $data['audience'], $data['jwks'], $data['nonce']);
+    $login = new Authika\Login($data['issuer'], $data['audience'], new Authika\KeyCache($data['issuer']), $data['nonce']);
     $sub = $login->verify($data['id_token'], $data['access_token']);
     if ($sub !== basename($data['issuer']) . '-alice') {
         exit(1);
