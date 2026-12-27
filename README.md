@@ -103,45 +103,62 @@ and regenerate it instead of editing that file.
 
 ## Symfony integration
 
-Register a stateless service in the application under its usual autowired
-`App` namespace. Keep the mutable login local to the method, even with
-long-lived workers. This example uses a trusted east-only configuration.
+The package contains an optional bundle for Symfony 7.4. Symfony is not
+installed for other users of this library.
 
-```php
-namespace App\Security;
-
-use Authika\KeyCache;
-use Authika\Login;
-use Symfony\Component\Security\Core\Exception\AuthenticationException;
-
-final class EastCallback
-{
-    public function __construct(private readonly KeyCache $eastKeys) {}
-
-    public function __invoke(
-        #[\SensitiveParameter] string $expectedNonce,
-        #[\SensitiveParameter] array $tokens
-    ): string {
-        try {
-            $login = new Login('http://127.0.0.1:8081/east', 'east-web', $this->eastKeys, $expectedNonce);
-            return $login->verify($tokens['id_token'] ?? '', $tokens['access_token'] ?? '');
-        } catch (\InvalidArgumentException|\RuntimeException|\TypeError) {
-            throw new AuthenticationException('Sign-in failed');
-        }
-    }
-}
+```sh
+composer require symfony/framework-bundle:^7.4 symfony/security-core:^7.4
 ```
 
-Call this service from the authenticator after the transaction checks above.
-Resolve users by the pair of configured issuer and verified subject. Creating
-a new Login for a replayed transaction defeats object-local replay protection.
-A shared atomic transaction store is required across workers.
+```php
+// config/bundles.php
+return [
+    Symfony\Bundle\FrameworkBundle\FrameworkBundle::class => ['all' => true],
+    Authika\Symfony\AuthikaBundle::class => ['all' => true],
+];
+```
+
+```yaml
+# config/packages/authika.yaml
+authika:
+    realm: east # or west
+    # Optional: cache pool for public keys, and socket timeout in seconds.
+    cache: cache.app
+    timeout: 3.0
+    # Optional: enables the Authika\Admin service.
+    admin_credential: '%env(trim:file:AUTHIKA_ADMIN_CREDENTIAL_FILE)%'
+```
+
+Inject `Authika\Symfony\SignIn` into the login controller and the
+authenticator. It keeps a one-use nonce in the browser session.
+
+```php
+// When redirecting to the authorization endpoint, next to your state and PKCE values.
+$nonce = $this->signIn->start($request->getSession());
+
+// In the authenticator, after checking state and exchanging the code with PKCE.
+$subject = $this->signIn->finish($request->getSession(), $tokens);
+```
+
+- `finish` throws Symfony's `AuthenticationException` with the same message for
+  every failure. Each `start` allows one attempt, also after a failure or an
+  outage.
+- Two simultaneous callbacks are only serialized when the session handler
+  locks, as PHP's file handler does. With others, such as Redis, consume your
+  own transaction atomically first.
+- Resolve users by the pair of configured issuer and verified subject.
+- Requests share public keys and the lookup cooldown through the cache pool.
+  Whoever can write to that pool controls sign-in.
+- Inject `Authika\Admin` to manage users and clients. The credential must
+  come from an environment variable, because Symfony writes literal
+  configuration to its cache directory. Credentials of another realm are
+  refused.
 
 ## Testing and limits
 
 Run `composer install`, `composer test` and `composer audit --locked` in the
-SDK root. The exact JWT dependency version is intentional. Review library
-updates and rerun tests before changing it. The isolated test process
+SDK root. The tests boot a Symfony 7.4 kernel. The exact JWT dependency version
+is intentional. Review library updates and rerun tests before changing it. The isolated test process
 generates disposable signing keys and starts PHP's development server on
 loopback ports 8081 and 8082, which must be free.
 
@@ -151,6 +168,6 @@ runner checks the fixture subject and rejects reuse. Keep tokens out of
 command arguments and shell history. `php tests/live-admin.php` exercises a
 running administration example.
 
-Distributed replay prevention, framework session management and a packaged
-Symfony bundle are outside this demo. Human security review is required before
+Distributed replay prevention, code exchange and a ready-made Symfony
+authenticator are outside this demo. Human security review is required before
 extending it to production. Related issue [#150](https://github.com/authika-io/authika/issues/150).

@@ -73,6 +73,7 @@ rejected('ambiguous key set', fn() => $login(['keys' => array_merge($oldKeys['ke
 
 require __DIR__ . '/cache.php';
 require __DIR__ . '/http.php';
+require __DIR__ . '/symfony.php';
 
 // Disable networking for this test process. A fresh key must reach UserInfo and fail closed.
 stream_wrapper_unregister('http');
