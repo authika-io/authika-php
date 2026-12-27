@@ -68,8 +68,11 @@ rejected('issuer override', fn() => new Login('https://example.invalid', 'east-w
     'Invalid transaction');
 rejected('wrong client', fn() => new Login($issuer, 'west-web', $oldKeys, $nonce), 'Invalid transaction');
 rejected('timeout', fn() => new Login($issuer, 'east-web', $oldKeys, $nonce, 0), 'Invalid transaction');
-rejected('ambiguous key set', fn() => $login(['keys' => array_merge($newKeys['keys'], $oldKeys['keys'])]),
+rejected('ambiguous key set', fn() => $login(['keys' => array_merge($oldKeys['keys'], $oldKeys['keys'])]),
     'Invalid signing key');
+
+require __DIR__ . '/cache.php';
+require __DIR__ . '/http.php';
 
 // Disable networking for this test process. A fresh key must reach UserInfo and fail closed.
 stream_wrapper_unregister('http');
