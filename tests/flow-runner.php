@@ -46,7 +46,7 @@ while (($line = fgets(STDIN)) !== false) {
                 // PHP has no callers that could share a session object at the same time.
                 $session->refresh();
                 $session = $signIn->resume($session->save());
-                $answer = ['access_token' => $session->accessToken(), 'shared' => true];
+                $answer = ['access_token' => $session->accessToken()];
                 break;
             case 'sign_out':
                 $session->signOut();

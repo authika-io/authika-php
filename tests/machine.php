@@ -34,6 +34,10 @@ foreach ([[89, 'token1'], [1, 'token2'], [90, 'token3'], [4, 'token3'], [1, 'tok
     $now += $step;
     expect($tokens->get() === $token, "renewal to $token");
 }
+$other = $connect('a+b:c d');
+$serve([$grant('token1')]);
+$other->serviceTokens($secret, 'demo.read')->get();
+expect($requests()[0]['authorization'] === 'Basic ' . base64_encode("a%2Bb%3Ac+d:$secret"), 'client ID is form-encoded');
 ob_start();
 var_dump($tokens);
 expect(!str_contains($dump = ob_get_clean(), $secret) && !str_contains($dump, 'token4'), 'service token is hidden from dumps');

@@ -158,8 +158,9 @@ final class Client
     /** @internal */
     public function post(string $name, #[SensitiveParameter] array $form, #[SensitiveParameter] ?string $secret): ?array
     {
+        // Form-encoded before joining (RFC 6749 section 2.3.1). Secrets need no encoding.
         return Http::post($this->endpoint($name), $this->timeout, $form,
-            $secret === null ? null : $this->audience . ':' . $secret);
+            $secret === null ? null : urlencode($this->audience) . ':' . $secret);
     }
 
     /** @internal Use Login::verify, which also consumes the nonce and checks the session. */

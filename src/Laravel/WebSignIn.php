@@ -71,11 +71,14 @@ final class WebSignIn
         $request->session()->regenerateToken();
         // The local session is gone, also when the issuer does not answer.
         try {
+            $session?->signOut();
+        } catch (LoginRejected|IssuerUnavailable) {
+        }
+        try {
             if ($session !== null && $this->config['sign_out_uri'] !== null) {
                 $address = $session->signOutUrl($this->config['sign_out_uri']);
             }
-            $session?->signOut();
-        } catch (LoginRejected|IssuerUnavailable) {
+        } catch (IssuerUnavailable) {
         }
         return self::redirect($address);
     }

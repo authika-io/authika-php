@@ -55,9 +55,11 @@ foreach (['jwks_uri' => 'keys', 'userinfo_endpoint' => 'userinfo', 'authorizatio
     'token_endpoint' => 'token', 'revocation_endpoint' => 'revoke', 'end_session_endpoint' => 'logout'] as $name => $path) {
     $document[$name] = "$east/$path";
 }
-$issuer = fn(array $token = ['status' => 503]) => $serve(['/east/.well-known/openid-configuration' => [$ok($document)],
+$issuer = function (array $token = ['status' => 503]) use (&$document, $serve, $ok, $oldKeys, $east): void {
+    $serve(['/east/.well-known/openid-configuration' => [$ok($document)],
     '/east/keys' => [$ok($oldKeys)], '/east/userinfo' => [$ok(['sub' => 'east-alice'])],
     '/east/token' => [isset($token['status']) ? [$token['status'], ''] : $ok($token)], '/east/revoke' => [[200, '']]]);
+};
 $begin = function (array &$cookies, array $change = []) use ($visit, $issuer, $answers, $back): string {
     $issuer();
     $response = $visit($cookies, 'GET', '/login', change: $change);
@@ -109,6 +111,18 @@ $visit($user, 'GET', $return);
 $token = explode(' ', $visit($user, 'GET', '/')->getContent())[2];
 $response = $visit($user, 'POST', '/logout', form: ['_token' => $token], change: $limits);
 expect(str_starts_with($response->headers->get('Location'), "$east/logout?id_token_hint="), 'sign-out at the issuer');
+
+unset($document['end_session_endpoint']);
+$app = $launch();
+$app->make(HttpKernel::class)->bootstrap();
+$app['cache']->store()->flush();
+$user = [];
+$return = $begin($user);
+$visit($user, 'GET', $return);
+$token = explode(' ', $visit($user, 'GET', '/')->getContent())[2];
+$response = $visit($user, 'POST', '/logout', form: ['_token' => $token], change: $limits);
+expect($response->headers->get('Location') === '/' && count($sent('/revoke')) === 1,
+    'sign-out without an address still reaches the issuer');
 
 $make = function (array $change = [], array $framework = []) use ($launch): WebSignIn {
     $app = $launch($change, $framework);
