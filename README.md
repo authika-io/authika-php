@@ -286,6 +286,8 @@ Route::middleware('authika')->get('/account', function (Request $request) {
   for example for its access token. Do not refresh it there, because another request can
   use the same one.
 - `php artisan vendor:publish --tag=authika-config` copies the settings.
+- An application with a client secret sets `AUTHIKA_CLIENT_SECRET`. `php artisan config:cache`
+  writes it to `bootstrap/cache` in plain text, so protect that directory.
 
 A complete application in one file is `examples/laravel.php`.
 
