@@ -23,11 +23,14 @@ final class KeyCache
     private const LIFETIME = 60;
     private const COOLDOWN = 5;
     private const MAX_KEYS = 3;
+    private const NAMES = ['keys' => 'jwks_uri', 'userinfo' => 'userinfo_endpoint',
+        'authorization' => 'authorization_endpoint', 'token' => 'token_endpoint',
+        'revocation' => 'revocation_endpoint', 'endSession' => 'end_session_endpoint'];
 
     private ?array $state = null;
 
     /**
-     * @param ?array{keys: string, userinfo: string} $endpoints Fixed endpoints, or null to discover them.
+     * @param ?array<string, string> $endpoints Fixed endpoints, or null to discover them.
      * @param ?Closure(): ?array $load
      * @param ?Closure(array): void $save
      * @param Closure(string): ?array $fetch
@@ -71,7 +74,7 @@ final class KeyCache
     public function locate(string $name): string
     {
         if ($this->endpoints !== null) {
-            return $this->endpoints[$name];
+            return $this->endpoints[$name] ?? throw new IssuerUnavailable();
         }
         $now = ($this->clock)();
         $state = $this->restore($now);
@@ -82,14 +85,15 @@ final class KeyCache
             $state['probe'] = $now + self::COOLDOWN;
             $this->store($state);
             $answer = $this->fetch($this->issuer . '/.well-known/openid-configuration');
-            $found = ['keys' => $answer['jwks_uri'] ?? null, 'userinfo' => $answer['userinfo_endpoint'] ?? null];
-            if (($answer['issuer'] ?? null) !== $this->issuer || !$this->below($found)) {
+            $found = array_map(static fn(string $name): mixed => $answer[$name] ?? null, self::NAMES);
+            if (($answer['issuer'] ?? null) !== $this->issuer || !$this->usable($found)) {
                 throw new IssuerUnavailable();
             }
             $state['endpoints'] = $found;
             $this->store($state);
         }
-        return $state['endpoints'][$name];
+        return self::below($this->issuer, $state['endpoints'][$name] ?? null)
+            ? $state['endpoints'][$name] : throw new IssuerUnavailable();
     }
 
     private function fetch(string $url): ?array
@@ -101,16 +105,16 @@ final class KeyCache
         }
     }
 
-    private function below(mixed $endpoints): bool
+    private function usable(mixed $endpoints): bool
     {
-        foreach (['keys', 'userinfo'] as $name) {
-            $url = is_array($endpoints) ? $endpoints[$name] ?? null : null;
-            if (!is_string($url) || !str_starts_with($url, $this->issuer)
-                || !preg_match('~^(/[A-Za-z0-9_-]+)+$~D', substr($url, strlen($this->issuer)))) {
-                return false;
-            }
-        }
-        return true;
+        return is_array($endpoints) && self::below($this->issuer, $endpoints['keys'] ?? null)
+            && self::below($this->issuer, $endpoints['userinfo'] ?? null);
+    }
+
+    private static function below(string $issuer, mixed $url): bool
+    {
+        return is_string($url) && str_starts_with($url, $issuer)
+            && preg_match('~^(/[A-Za-z0-9_-]+)+$~D', substr($url, strlen($issuer))) === 1;
     }
 
     private function restore(int $now): array
@@ -126,7 +130,7 @@ final class KeyCache
         // Never trust a stored deadline beyond what this class would have written.
         if (!is_array($state) || ($state['issuer'] ?? null) !== $this->issuer
             || self::import($state['jwks'] ?? null) === null
-            || (isset($state['endpoints']) && !$this->below($state['endpoints']))
+            || (isset($state['endpoints']) && !$this->usable($state['endpoints']))
             || !is_int($state['until'] ?? null) || $state['until'] > $now + self::LIFETIME
             || !is_int($state['retry'] ?? null) || $state['retry'] > $now + self::COOLDOWN
             || !is_int($state['probe'] ?? null) || $state['probe'] > $now + self::COOLDOWN) {

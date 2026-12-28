@@ -7,6 +7,9 @@ use Firebase\JWT\JWT;
 
 require dirname(__DIR__) . '/vendor/autoload.php';
 
+// Sessions cannot start after the first output.
+session_start(['use_cookies' => 0, 'cache_limiter' => '']);
+
 function signingKey(string $kid): array
 {
     $key = openssl_pkey_new(['private_key_type' => OPENSSL_KEYTYPE_RSA, 'private_key_bits' => 2048]);
@@ -89,3 +92,4 @@ foreach (['ambiguous' => [...$oldKeys['keys'], ...$oldKeys['keys']], 'empty' => 
 require __DIR__ . '/cache.php';
 require __DIR__ . '/http.php';
 require __DIR__ . '/symfony.php';
+require __DIR__ . '/flow.php';

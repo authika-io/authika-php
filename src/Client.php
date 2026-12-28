@@ -74,7 +74,9 @@ final class Client
         if ((self::DEMO[$issuer] ?? null) !== $audience) {
             throw new InvalidArgumentException('Invalid issuer');
         }
-        $endpoints = ['keys' => $issuer . '/keys', 'userinfo' => $issuer . '/userinfo'];
+        $endpoints = ['keys' => $issuer . '/keys', 'userinfo' => $issuer . '/userinfo',
+            'authorization' => $issuer . '/authorize', 'token' => $issuer . '/token',
+            'revocation' => $issuer . '/revoke'];
         $client = new self($issuer, $audience, $timeout, $jwks);
         $client->cache = self::cache($issuer, $timeout, $endpoints, $load, $save);
         return $client;
@@ -111,6 +113,29 @@ final class Client
             throw new LoginRejected();
         }
         return new Identity($this->issuer, $subject);
+    }
+
+    /** Handle the whole sign-in. The redirect URI must equal the registered one. */
+    public function signIn(
+        string $redirectUri,
+        TransactionStore $store = new SessionStore(),
+        #[SensitiveParameter] ?string $clientSecret = null,
+        string $scope = 'openid'
+    ): SignIn {
+        return new SignIn($this, $redirectUri, $store, $clientSecret, $scope);
+    }
+
+    /** @internal */
+    public function endpoint(string $name): string
+    {
+        return $this->cache->locate($name);
+    }
+
+    /** @internal */
+    public function post(string $name, #[SensitiveParameter] array $form, #[SensitiveParameter] ?string $secret): ?array
+    {
+        return Http::post($this->endpoint($name), $this->timeout, $form,
+            $secret === null ? null : $this->audience . ':' . $secret);
     }
 
     /** @internal Use Login::verify, which also consumes the nonce and checks the session. */
