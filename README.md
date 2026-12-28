@@ -14,7 +14,52 @@ composer config repositories.authika '{"type":"path","url":"../authika-php","opt
 composer require authika/authika-php:dev-main
 ```
 
-## Check a sign-in
+## Sign in
+
+```php
+use Authika\Client;
+
+// Issuer and audience come from trusted configuration, never from the callback.
+$client = new Client('https://login.example.com/realms/demo', 'web');
+$signIn = $client->signIn('https://app.example.com/callback');
+
+// Login page: remember the handle for this browser and redirect to the URL.
+session_start();
+$start = $signIn->start();
+$_SESSION['handle'] = $start->handle;
+header('Location: ' . $start->url);
+
+// Callback page: pass the handle and the raw query of the request.
+session_start();
+$session = $signIn->finish($_SESSION['handle'] ?? null, $_SERVER['QUERY_STRING']);
+session_regenerate_id(true);
+$_SESSION['authika'] = $session->save();
+
+// Later requests
+$session = $signIn->resume($_SESSION['authika']);
+$accessToken = $session->refresh();
+$_SESSION['authika'] = $session->save();
+$session->signOut();
+```
+
+- Keep the handle in an `HttpOnly`, `Secure`, `SameSite=Lax` cookie or in the server-side
+  session. It ties the callback to the browser that started it.
+- `finish` uses up the sign-in, even when it fails. Start again after any error.
+- A failed refresh ends the session, because the issuer may already have used up
+  the token. Do not refresh the same saved session in two requests at once.
+- Save the session on the server after every refresh and protect it like a
+  password. Only one process may refresh it at a time.
+- Sign-out ends local access at once. `IssuerUnavailable` then means that the issuer
+  did not confirm it.
+- The default `SessionStore` keeps up to ten pending sign-ins in the PHP session. It
+  is atomic only when the session handler locks, as PHP's file handler does. Pass
+  your own `TransactionStore` with an atomic `take` otherwise.
+- `clientSecret` authenticates an application that has a secret. `scope` starts
+  with `openid`, the default.
+
+## Check tokens yourself
+
+Use this when other code handles the redirect and the code exchange.
 
 Verify state, browser binding and PKCE in your callback handler. Atomically
 consume the server-side transaction before exchanging its code. Issuer and
@@ -189,10 +234,9 @@ loopback ports 8081 and 8082, which must be free.
 `php tests/live.php` accepts a single synthetic JSON object on stdin with
 `issuer`, `audience`, `nonce`, `id_token` and `access_token`. The
 runner checks the fixture subject and rejects reuse. `php tests/cases.php` runs
-the cases that all backend SDKs share. Keep tokens out of
+the cases that all backend SDKs share, and `php tests/flow-runner.php` whole sign-ins. Keep tokens out of
 command arguments and shell history. `php tests/live-admin.php` exercises a
 running administration example.
 
-Distributed replay prevention, code exchange and a ready-made Symfony
-authenticator are not included. Human security review is required before
+A ready-made Symfony authenticator is not included. Human security review is required before
 production use. Related issue [#150](https://github.com/authika-io/authika/issues/150).
