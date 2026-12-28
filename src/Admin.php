@@ -53,8 +53,8 @@ final class Admin
         for ($attempt = 1; ; $attempt++) {
             [$status, $body] = Http::send(AdminContract::ENDPOINT, $timeout, 65536, form: $form) ?? [503, ''];
             if ($status === 200) {
-                $value = json_decode($body, true, 8);
-                if (json_last_error() !== JSON_ERROR_NONE) {
+                $value = $body === null ? null : json_decode($body, true, 8);
+                if ($body === null || json_last_error() !== JSON_ERROR_NONE) {
                     throw new AdminException('invalid_response');
                 }
                 return $value;

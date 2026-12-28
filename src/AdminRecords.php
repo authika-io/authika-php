@@ -17,8 +17,8 @@ final class AdminRecords
         return [];
     }
 
-    /** @return array{items: list<array>, next: ?string} */
-    public function list(int $limit = AdminContract::MAX_PAGE, ?string $cursor = null): array
+    /** Return one page of records with an ID after the cursor. */
+    public function list(int $limit = AdminContract::MAX_PAGE, ?string $cursor = null): AdminPage
     {
         self::check($limit >= 1 && $limit <= AdminContract::MAX_PAGE);
         self::check($cursor === null || self::slug($cursor));
@@ -33,48 +33,52 @@ final class AdminRecords
             self::check(is_array($item) && self::slug($item['id'] ?? null) && strcmp($item['id'], $last) > 0,
                 'invalid_response');
             $last = $item['id'];
-            $items[] = ['id' => $last] + self::record($item);
+            $items[] = self::record($last, $item);
         }
         self::check($page['next'] === null || ($items !== [] && $page['next'] === $last), 'invalid_response');
-        return ['items' => $items, 'next' => $page['next']];
+        return new AdminPage($items, $page['next']);
     }
 
-    /** Yield every record, one page at a time. */
+    /**
+     * Yield every record, one page at a time.
+     *
+     * @return Generator<int, AdminRecord>
+     */
     public function all(int $limit = AdminContract::MAX_PAGE): Generator
     {
         $cursor = null;
         do {
             $page = $this->list($limit, $cursor);
-            foreach ($page['items'] as $item) {
+            foreach ($page->items as $item) {
                 yield $item;
             }
-            $cursor = $page['next'];
+            $cursor = $page->next;
         } while ($cursor !== null);
     }
 
-    public function read(string $id): array
+    public function read(string $id): AdminRecord
     {
-        return self::record($this->change('read', $id));
+        return self::record($id, $this->change('read', $id));
     }
 
-    public function create(string $id, string $label): array
+    public function create(string $id, string $label): AdminRecord
     {
-        return self::record($this->change('create', $id, ['label' => $label]));
+        return self::record($id, $this->change('create', $id, ['label' => $label]));
     }
 
-    public function update(string $id, string $label, string $version): array
+    public function update(string $id, string $label, string $version): AdminRecord
     {
-        return self::record($this->change('update', $id, ['label' => $label, 'version' => $version]));
+        return self::record($id, $this->change('update', $id, ['label' => $label, 'version' => $version]));
     }
 
-    public function disable(string $id, string $version): array
+    public function disable(string $id, string $version): AdminRecord
     {
-        return self::record($this->change('disable', $id, ['version' => $version]));
+        return self::record($id, $this->change('disable', $id, ['version' => $version]));
     }
 
-    public function enable(string $id, string $version): array
+    public function enable(string $id, string $version): AdminRecord
     {
-        return self::record($this->change('enable', $id, ['version' => $version]));
+        return self::record($id, $this->change('enable', $id, ['version' => $version]));
     }
 
     public function delete(string $id, string $version): void
@@ -89,12 +93,12 @@ final class AdminRecords
         return ($this->send)(['operation' => $operation, 'id' => $id] + $fields);
     }
 
-    private static function record(mixed $value): array
+    private static function record(string $id, mixed $value): AdminRecord
     {
         self::check(is_array($value) && self::slug($value['label'] ?? null) && is_bool($value['enabled'] ?? null)
             && is_string($value['version'] ?? null) && preg_match(AdminContract::REVISION, $value['version']),
             'invalid_response');
-        return ['label' => $value['label'], 'enabled' => $value['enabled'], 'version' => $value['version']];
+        return new AdminRecord($id, $value['label'], $value['enabled'], $value['version']);
     }
 
     private static function slug(mixed $value): bool

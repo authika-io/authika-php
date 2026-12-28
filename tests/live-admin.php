@@ -28,15 +28,15 @@ $ids = array_column(iterator_to_array($reader->all(2), false), 'id');
 if (array_values(array_filter($ids, fn($id) => str_starts_with($id, 'php-'))) !== $names) {
     throw new LogicException('Unexpected listing');
 }
-$version = $reader->read('php-a')['version'];
+$version = $reader->read('php-a')->version;
 refused('denied', fn() => $reader->update('php-a', 'other', $version));
 $updated = $users->update('php-a', 'other', $version);
 refused('conflict', fn() => $users->disable('php-a', $version));
-$disabled = $users->disable('php-a', $updated['version']);
-$enabled = $users->enable('php-a', $disabled['version']);
-if ($disabled['enabled'] || !$enabled['enabled']) {
+$disabled = $users->disable('php-a', $updated->version);
+$enabled = $users->enable('php-a', $disabled->version);
+if ($disabled->enabled || !$enabled->enabled) {
     throw new LogicException('Unexpected state');
 }
-$users->delete('php-a', $enabled['version']);
+$users->delete('php-a', $enabled->version);
 refused('not_found', fn() => $users->read('php-a'));
 echo "PHP admin lifecycle, paging, denial and conflict passed\n";

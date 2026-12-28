@@ -1,10 +1,11 @@
 {
     "name": "authika/authika-php",
-    "description": "Scoped PHP client for Authika synthetic sign-ins",
+    "description": "Authika backend SDK for PHP and Symfony",
     "license": "Apache-2.0",
     "type": "library",
     "require": {
         "php": "^8.2",
+        "ext-curl": "*",
         "ext-openssl": "*",
         "firebase/php-jwt": "7.3.1"
     },

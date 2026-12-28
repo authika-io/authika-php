@@ -5,7 +5,9 @@ declare(strict_types=1);
 use Authika\Admin;
 use Authika\AdminException;
 use Authika\Symfony\AuthikaBundle;
+use Authika\Client;
 use Authika\Symfony\SignIn;
+use Authika\Symfony\SignInUnavailable;
 use Firebase\JWT\JWT;
 use Symfony\Bundle\FrameworkBundle\FrameworkBundle;
 use Symfony\Component\Config\Loader\LoaderInterface;
@@ -18,7 +20,7 @@ use Symfony\Component\Security\Core\Exception\AuthenticationException;
 
 final class FixtureServices
 {
-    public function __construct(public readonly SignIn $signIn, public readonly ?Admin $admin = null) {}
+    public function __construct(public readonly SignIn $signIn, public readonly Client $client, public readonly ?Admin $admin = null) {}
 }
 
 final class FixtureKernel extends Kernel
@@ -82,7 +84,7 @@ $browser = $session();
 $first = $boot($eastConfig)->signIn->start($browser);
 expect(strlen($first) >= 32 && $first !== $boot($eastConfig)->signIn->start($session()), 'symfony nonces are fresh');
 $tokens = $signed($first, $old, 'old');
-expect($boot($eastConfig)->signIn->finish($browser, $tokens) === 'east-alice', 'symfony sign-in');
+expect($boot($eastConfig)->signIn->finish($browser, $tokens) == $alice, 'symfony sign-in');
 $failed('symfony replay', fn() => $boot($eastConfig)->signIn->finish($browser, $tokens));
 $failed('symfony without a pending sign-in', fn() => $boot($eastConfig)->signIn->finish($session(), $tokens));
 
@@ -110,12 +112,32 @@ expect($keysRead() === 1, 'symfony requests share one key lookup');
 $serve(['/east/keys' => [[200, json_encode($both)]], '/east/userinfo' => $userinfo]);
 $failed('symfony cooldown', fn() => $attempt(fn($nonce) => $signed($nonce, $new, 'new')));
 sleep(5);
-expect($attempt(fn($nonce) => $signed($nonce, $new, 'new')) === 'east-alice'
-    && $attempt(fn($nonce) => $signed($nonce, $old, 'old')) === 'east-alice', 'symfony key rotation');
+expect($attempt(fn($nonce) => $signed($nonce, $new, 'new')) == $alice
+    && $attempt(fn($nonce) => $signed($nonce, $old, 'old')) == $alice, 'symfony key rotation');
 $serve(['/east/keys' => [[503, '']], '/east/userinfo' => $userinfo]);
-expect($attempt(fn($nonce) => $signed($nonce, $old, 'old')) === 'east-alice', 'symfony keeps keys in an outage');
+expect($attempt(fn($nonce) => $signed($nonce, $old, 'old')) == $alice, 'symfony keeps keys in an outage');
 $serve(['/east/keys' => [[503, '']], '/east/userinfo' => [[503, '']]]);
-$failed('symfony outage', fn() => $attempt(fn($nonce) => $signed($nonce, $old, 'old')));
+try {
+    $attempt(fn($nonce) => $signed($nonce, $old, 'old'));
+    throw new LogicException('Unexpected sign-in');
+} catch (SignInUnavailable $error) {
+    expect($error->getMessage() === 'Sign-in unavailable' && $error->getPrevious() === null, 'symfony outage');
+}
+$serve(['/east/userinfo' => $userinfo]);
+expect($boot($eastConfig)->client->userInfo('fixture') == $alice, 'symfony session check');
+
+// A configured issuer, here on a loopback path of the fixture server.
+$realm = 'http://127.0.0.1:8081/realms/demo';
+$serve(['/realms/demo/.well-known/openid-configuration' => [[200, json_encode(['issuer' => $realm,
+    'jwks_uri' => "$realm/keys", 'userinfo_endpoint' => "$realm/userinfo"])]],
+    '/realms/demo/keys' => [[200, json_encode($oldKeys)]], '/realms/demo/userinfo' => $userinfo]);
+$configured = ['issuer' => $realm, 'audience' => 'web'];
+for ($round = 0; $round < 2; $round++) {
+    $browser = $session();
+    $tokens = $signed($boot($configured)->signIn->start($browser), $old, 'old', ['iss' => $realm, 'aud' => 'web']);
+    expect($boot($configured)->signIn->finish($browser, $tokens)->issuer === $realm, 'symfony configured issuer');
+}
+expect(count($requests()) === 4, 'symfony requests share the endpoints');
 
 // Realm isolation: the other realm has its own keys and refuses these tokens.
 $serve(['/west/keys' => [[200, json_encode($oldKeys)]], '/west/userinfo' => $userinfo]);
@@ -132,7 +154,7 @@ expect($boot($eastConfig)->admin === null, 'symfony has no admin client by defau
 $adminConfig = ['realm' => 'east', 'admin_credential' => '%env(AUTHIKA_TEST_CREDENTIAL)%'];
 $_ENV['AUTHIKA_TEST_CREDENTIAL'] = $credential;
 $serve([[200, json_encode(['label' => 'demo', 'enabled' => true, 'version' => $revision])]]);
-expect($boot($adminConfig)->admin->users->read('alice')['label'] === 'demo', 'symfony admin client');
+expect($boot($adminConfig)->admin->users->read('alice')->label === 'demo', 'symfony admin client');
 expect($requests()[0]['form']['realm'] === 'east' && $requests()[0]['form']['credential'] === $credential,
     'symfony admin client stays in its realm');
 $serve([[403, '']]);
@@ -148,7 +170,10 @@ expect($requests() === [], 'symfony refuses foreign credentials locally');
 $_ENV['AUTHIKA_TEST_NAME'] = 'east-admin';
 foreach (['literal credential' => ['realm' => 'east', 'admin_credential' => $credential],
     'partly literal credential' => ['realm' => 'east', 'admin_credential' => '%env(AUTHIKA_TEST_NAME)%:' . $secret],
-    'unknown realm' => ['realm' => 'other'], 'missing realm' => [], 'timeout' => ['realm' => 'east', 'timeout' => 11]]
+    'unknown realm' => ['realm' => 'other'], 'missing realm' => [], 'issuer without audience' => ['issuer' => $east],
+    'realm and issuer' => ['realm' => 'east', 'issuer' => $east, 'audience' => 'web'],
+    'administration of a configured issuer' => $configured + ['admin_credential' => '%env(AUTHIKA_TEST_CREDENTIAL)%'],
+    'timeout' => ['realm' => 'east', 'timeout' => 11]]
     as $name => $config) {
     try {
         $boot($config);

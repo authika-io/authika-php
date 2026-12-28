@@ -3,10 +3,13 @@ declare(strict_types=1);
 
 namespace Authika;
 
-/** Fixed-destination requests without redirects. @internal */
+/** One request with one deadline, without redirects, proxies or retries. @internal */
 final class Http
 {
-    /** @return array{int, string}|null Status and body, or null when no usable response arrived. */
+    /**
+     * @return array{int, ?string}|null Status and body, no body when it is too
+     *     large, or null when no usable response arrived.
+     */
     public static function send(
         string $url,
         float $timeout,
@@ -14,31 +17,54 @@ final class Http
         #[\SensitiveParameter] ?string $bearer = null,
         #[\SensitiveParameter] ?array $form = null
     ): ?array {
-        $header = ['Connection: close'];
-        $options = ['method' => 'GET'];
-        if ($bearer !== null) {
-            $header[] = 'Authorization: Bearer ' . $bearer;
-        }
+        $body = '';
+        $fits = true;
+        $milliseconds = max(1, (int) ($timeout * 1000));
+        $handle = curl_init();
+        curl_setopt_array($handle, [
+            CURLOPT_URL => $url,
+            CURLOPT_PROTOCOLS => CURLPROTO_HTTP | CURLPROTO_HTTPS,
+            CURLOPT_FOLLOWLOCATION => false,
+            CURLOPT_PROXY => '',
+            CURLOPT_NOSIGNAL => true,
+            CURLOPT_FORBID_REUSE => true,
+            CURLOPT_CONNECTTIMEOUT_MS => $milliseconds,
+            CURLOPT_TIMEOUT_MS => $milliseconds,
+            CURLOPT_HTTPHEADER => $bearer === null ? [] : ['Authorization: Bearer ' . $bearer],
+            CURLOPT_WRITEFUNCTION => static function ($handle, string $chunk) use (&$body, &$fits, $limit): int {
+                $fits = strlen($body) + strlen($chunk) <= $limit;
+                $body .= $fits ? $chunk : '';
+                // Any other length than that of the chunk ends the transfer.
+                return $fits ? strlen($chunk) : -1;
+            },
+        ]);
         if ($form !== null) {
-            $header[] = 'Content-Type: application/x-www-form-urlencoded';
-            $options = ['method' => 'POST', 'content' => http_build_query($form)];
+            curl_setopt($handle, CURLOPT_POSTFIELDS, http_build_query($form));
         }
-        $context = stream_context_create(['http' => $options + [
-            'header' => $header,
-            'timeout' => $timeout,
-            'follow_location' => 0,
-            'max_redirects' => 0,
-            'ignore_errors' => true,
-        ]]);
-        $http_response_header = [];
-        $body = @file_get_contents($url, false, $context, 0, $limit + 1);
-        $headers = function_exists('http_get_last_response_headers')
-            ? http_get_last_response_headers() : $http_response_header;
-        if ($body === false || strlen($body) > $limit
-            || !preg_match('~^HTTP/1\.[01] (\d{3})(?: |$)~', $headers[0] ?? '', $match)) {
+        $complete = curl_exec($handle);
+        if ($complete === false && $fits) {
             return null;
         }
-        return [(int) $match[1], $body];
+        return [curl_getinfo($handle, CURLINFO_RESPONSE_CODE), $fits ? $body : null];
+    }
+
+    /**
+     * Return the object of a 200 answer, or null when it is too large or something else.
+     *
+     * @throws LoginRejected for HTTP 401 and 403
+     * @throws IssuerUnavailable without a usable answer
+     */
+    public static function json(string $url, float $timeout, #[\SensitiveParameter] ?string $bearer = null): ?array
+    {
+        [$status, $body] = self::send($url, $timeout, 16384, $bearer) ?? [0, null];
+        if ($status === 401 || $status === 403) {
+            throw new LoginRejected();
+        }
+        if ($status !== 200) {
+            throw new IssuerUnavailable();
+        }
+        $value = $body === null ? null : json_decode($body, true, 32);
+        return is_array($value) ? $value : null;
     }
 
     private function __construct() {}
