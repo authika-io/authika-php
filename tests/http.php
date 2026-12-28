@@ -5,8 +5,9 @@ declare(strict_types=1);
 use Authika\Admin;
 use Authika\AdminContract;
 use Authika\AdminException;
-use Authika\KeyCache;
-use Authika\Login;
+use Authika\AdminRecord;
+use Authika\Client;
+use Authika\Http;
 use Firebase\JWT\JWT;
 
 $directory = sys_get_temp_dir() . '/authika-' . bin2hex(random_bytes(8));
@@ -39,26 +40,43 @@ $requests = fn(): array => is_file($directory . '/requests.json')
     ? json_decode(file_get_contents($directory . '/requests.json'), true) : [];
 
 // A login started before a rotation resolves the new key during its callback.
-$cache = new KeyCache($east);
-$pending = new Login($east, 'east-web', $cache, $nonce);
+$client = Client::demo($east, 'east-web');
+$pending = $client->login($nonce);
 $serve(['/east/keys' => [[200, json_encode($both)]], '/east/userinfo' => [[200, '{"sub":"east-alice"}']]]);
-expect($pending->verify(JWT::encode($claims, $new, 'RS256', 'new'), 'fixture') === 'east-alice', 'rotated login');
-expect((new Login($east, 'east-web', $cache, $nonce))->verify($valid, 'fixture') === 'east-alice', 'retiring key login');
+expect($pending->verify(JWT::encode($claims, $new, 'RS256', 'new'), 'fixture') == $alice, 'rotated login');
+expect($client->login($nonce)->verify($valid, 'fixture') == $alice, 'retiring key login');
 expect(array_map(fn($r) => [$r['url'], $r['authorization']], $requests()) === [
     [$east . '/keys', null], [$east . '/userinfo', 'Bearer fixture'], [$east . '/userinfo', 'Bearer fixture'],
 ], 'one key lookup without credentials');
-$serve([[200, '{"sub":"west-alice"}']]);
-rejected('foreign subject', fn() => (new Login($east, 'east-web', $oldKeys, $nonce))->verify($valid, 'fixture'),
-    'UserInfo rejected or unavailable');
-$serve([[302, '{"sub":"east-alice"}']]);
-rejected('redirect', fn() => (new Login($east, 'east-web', $oldKeys, $nonce))->verify($valid, 'fixture'),
-    'UserInfo rejected or unavailable');
-expect(count($requests()) === 1, 'redirect is not followed');
+foreach (['foreign subject' => [200, '{"sub":"west-alice"}', false], 'missing subject' => [200, '{}', false],
+    'unreadable answer' => [200, '<html>', false], 'large answer' => [200, str_repeat(' ', 16385), false],
+    'denial' => [401, '', false], 'refusal' => [403, '', false], 'redirect' => [302, '{"sub":"east-alice"}', true],
+    'missing route' => [404, '', true], 'throttling' => [429, '', true], 'outage' => [503, '', true]]
+    as $name => [$status, $body, $outage]) {
+    $serve([[$status, $body]]);
+    rejected("userinfo $name", fn() => $login($oldKeys)->verify($valid, 'fixture'),
+        $outage ? 'Issuer unavailable' : 'Login rejected');
+    expect(count($requests()) === 1, "$name is not followed or repeated");
+}
+$serve([[200, '{"sub":"east-alice","name":"Alice"}']]);
+expect($client->userInfo('fixture') == $alice, 'session check');
+rejected('session check input', fn() => $client->userInfo("fixture\n"));
+rejected('unreachable issuer', fn() => (new Client('http://127.0.0.1:1/realms/demo', 'web'))->userInfo('fixture'),
+    'Issuer unavailable');
+ob_start();
+var_dump($client->login('private-nonce'));
+expect(!str_contains(ob_get_clean(), 'private-nonce'), 'nonce is hidden from dumps');
+// The server sends one byte every 50 milliseconds.
+$serve([[-1, str_repeat(' ', 40)]]);
+$start = microtime(true);
+expect(Http::send($east . '/userinfo', 0.3, 16384) === null && microtime(true) - $start < 0.8,
+    'the limit covers the whole request');
 
 $secret = str_repeat('s', 43);
 $credential = 'east-admin:' . $secret;
 $revision = '00000000-0000-4000-8000-000000000001';
 $record = ['label' => 'demo', 'enabled' => true, 'version' => $revision];
+$typed = new AdminRecord('alice', 'demo', true, $revision);
 $ok = fn(mixed $value) => [200, json_encode($value)];
 $admin = fn(string $realm = 'east', string $value = '', float $timeout = 2.0) =>
     new Admin($realm, $value === '' ? $credential : $value, $timeout, 0);
@@ -75,7 +93,7 @@ $fails = function (string $name, string $code, callable $attempt) use ($secret) 
 
 $serve([$ok($record + ['note' => 'ignored']), $ok($record), $ok($record), $ok($record), $ok($record), $ok(null)]);
 $users = $admin()->users;
-expect($users->read('alice') === $record, 'record fields are selected');
+expect($users->read('alice') == $typed, 'record fields are selected');
 $users->create('alice', 'demo');
 $users->update('alice', 'demo', $revision);
 $users->disable('alice', $revision);
@@ -97,7 +115,7 @@ $entry = fn(string $id) => ['id' => $id] + $record;
 $serve([$ok(['items' => [$entry('a'), $entry('b')], 'next' => 'b']), $ok(['items' => [$entry('c')], 'next' => null])]);
 $ids = [];
 foreach ($admin()->clients->all(2) as $item) {
-    $ids[] = $item['id'];
+    $ids[] = $item->id;
 }
 expect($ids === ['a', 'b', 'c'] && ($requests()[1]['form']['cursor'] ?? null) === 'b'
     && $requests()[1]['form']['kind'] === 'client', 'pages are followed in order');
@@ -107,6 +125,8 @@ foreach ([['items' => [$entry('b'), $entry('a')], 'next' => null], ['items' => [
     $serve([$ok($page)]);
     $fails("page $index", 'invalid_response', fn() => $users->list(2));
 }
+$serve([[200, str_repeat(' ', 65537)]]);
+$fails('large answer', 'invalid_response', fn() => $users->list());
 $serve([$ok(['items' => [$entry('a')], 'next' => 'a'])]);
 $fails('stalled cursor', 'invalid_response', fn() => $users->list(2, 'a'));
 
@@ -118,7 +138,7 @@ foreach (AdminContract::ERRORS + [302 => 'invalid_response'] as $status => $code
     }
 }
 $serve([[503, $secret], [503, $secret], $ok($record)]);
-expect($users->read('alice') === $record && count($requests()) === 3, 'reads recover');
+expect($users->read('alice') == $typed && count($requests()) === 3, 'reads recover');
 $serve([[503, $secret]]);
 $fails('read outage', 'unavailable', fn() => $users->list());
 expect(count($requests()) === 3, 'reads are bounded');

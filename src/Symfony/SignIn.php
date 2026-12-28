@@ -3,8 +3,9 @@ declare(strict_types=1);
 
 namespace Authika\Symfony;
 
-use Authika\KeyCache;
-use Authika\Login;
+use Authika\Client;
+use Authika\Identity;
+use Authika\IssuerUnavailable;
 use InvalidArgumentException;
 use RuntimeException;
 use Symfony\Component\HttpFoundation\Session\SessionInterface;
@@ -19,12 +20,7 @@ use TypeError;
 final class SignIn
 {
     /** @internal */
-    public function __construct(
-        private readonly string $issuer,
-        private readonly string $audience,
-        private readonly KeyCache $keys,
-        private readonly float $timeout
-    ) {}
+    public function __construct(private readonly Client $client) {}
 
     /** Return the nonce for a new authorization request. It replaces an unfinished one. */
     public function start(SessionInterface $session): string
@@ -35,16 +31,18 @@ final class SignIn
     }
 
     /**
-     * Verify the token response and return the subject. Each start allows one attempt.
+     * Verify the token response and return the person. Each start allows one attempt.
      *
-     * @throws AuthenticationException without any detail about the tokens
+     * @throws SignInUnavailable when the issuer gives no usable answer
+     * @throws AuthenticationException for every other failure, without any detail about the tokens
      */
-    public function finish(SessionInterface $session, #[\SensitiveParameter] array $tokens): string
+    public function finish(SessionInterface $session, #[\SensitiveParameter] array $tokens): Identity
     {
         $nonce = $session->remove($this->slot());
         try {
-            $login = new Login($this->issuer, $this->audience, $this->keys, $nonce, $this->timeout);
-            return $login->verify($tokens['id_token'] ?? null, $tokens['access_token'] ?? null);
+            return $this->client->login($nonce)->verify($tokens['id_token'] ?? null, $tokens['access_token'] ?? null);
+        } catch (IssuerUnavailable) {
+            throw new SignInUnavailable();
         } catch (InvalidArgumentException|RuntimeException|TypeError) {
             throw new AuthenticationException('Sign-in failed');
         }
@@ -52,6 +50,6 @@ final class SignIn
 
     private function slot(): string
     {
-        return 'authika.nonce.' . $this->audience;
+        return 'authika.nonce.' . hash('sha256', $this->client->issuer . ' ' . $this->client->audience);
     }
 }

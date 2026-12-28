@@ -6,60 +6,41 @@ namespace Authika;
 use Closure;
 use Firebase\JWT\JWK;
 use Firebase\JWT\Key;
-use InvalidArgumentException;
-use RuntimeException;
 use Throwable;
 
 /**
- * Public signing keys of one realm.
+ * Endpoints and public signing keys of one realm. Obtain sign-ins from Client.
  *
  * Keys expire after 60 seconds. Lookups start at most every five seconds,
  * including for unknown key IDs. The optional closures keep this state in a
  * store shared by PHP requests. It contains public data, but anyone who can
  * write to it controls sign-in, so protect it like configuration.
+ *
+ * @internal
  */
 final class KeyCache
 {
     private const LIFETIME = 60;
     private const COOLDOWN = 5;
-    private const ISSUERS = ['http://127.0.0.1:8081/east', 'http://127.0.0.1:8081/west'];
+    private const MAX_KEYS = 3;
 
-    private Closure $fetch;
-    private Closure $clock;
     private ?array $state = null;
 
     /**
+     * @param ?array{keys: string, userinfo: string} $endpoints Fixed endpoints, or null to discover them.
      * @param ?Closure(): ?array $load
      * @param ?Closure(array): void $save
+     * @param Closure(string): ?array $fetch
+     * @param Closure(): int $clock
      */
     public function __construct(
-        public readonly string $issuer,
-        float $timeout = 3.0,
-        private readonly ?Closure $load = null,
-        private readonly ?Closure $save = null
-    ) {
-        if (!in_array($issuer, self::ISSUERS, true)) {
-            throw new InvalidArgumentException('Invalid issuer');
-        }
-        if (!is_finite($timeout) || $timeout <= 0 || $timeout > 10) {
-            throw new InvalidArgumentException('Invalid timeout');
-        }
-        $this->clock = time(...);
-        $this->fetch = static function (string $url) use ($timeout): ?array {
-            [$status, $body] = Http::send($url, $timeout, 16384) ?? [0, ''];
-            $answer = $status === 200 ? json_decode($body, true, 8) : null;
-            return is_array($answer) ? $answer : null;
-        };
-    }
-
-    /** @internal */
-    public static function forTesting(string $issuer, Closure $fetch, Closure $clock, ?Closure $load, ?Closure $save): self
-    {
-        $cache = new self($issuer, 3.0, $load, $save);
-        $cache->fetch = $fetch;
-        $cache->clock = $clock;
-        return $cache;
-    }
+        private readonly string $issuer,
+        private readonly ?array $endpoints,
+        private readonly ?Closure $load,
+        private readonly ?Closure $save,
+        private readonly Closure $fetch,
+        private readonly Closure $clock
+    ) {}
 
     /** Return the key, or null when the issuer does not publish it. */
     public function find(string $kid): ?Key
@@ -72,23 +53,64 @@ final class KeyCache
             return $keys[$kid];
         }
         if ($now < $state['retry']) {
-            return $fresh ? null : throw new RuntimeException('Issuer unavailable');
+            return $fresh ? null : throw new IssuerUnavailable();
         }
         // Record the attempt first so that failures also respect the cooldown.
         $state['retry'] = $now + self::COOLDOWN;
         $this->store($state);
-        $answer = ($this->fetch)($this->issuer . '/keys');
-        if ($answer === null) {
-            throw new RuntimeException('Issuer unavailable');
-        }
-        // An outage leaves unexpired keys usable. Any answer replaces them.
-        try {
-            $keys = self::import($answer);
-        } catch (InvalidArgumentException) {
-            $keys = [];
-        }
-        $this->store(['jwks' => $keys ? $answer : ['keys' => []], 'until' => $now + self::LIFETIME] + $state);
+        $url = $this->locate('keys');
+        // An outage leaves unexpired keys usable. Any 200 answer replaces them.
+        $answer = $this->fetch($url);
+        $keys = self::import($answer) ?? [];
+        $this->store(['jwks' => $keys ? $answer : ['keys' => []], 'until' => $now + self::LIFETIME]
+            + $this->restore($now));
         return $keys[$kid] ?? null;
+    }
+
+    /** Return an endpoint. A configured issuer is asked once, and only endpoints below it are accepted. */
+    public function locate(string $name): string
+    {
+        if ($this->endpoints !== null) {
+            return $this->endpoints[$name];
+        }
+        $now = ($this->clock)();
+        $state = $this->restore($now);
+        if ($state['endpoints'] === null) {
+            if ($now < $state['probe']) {
+                throw new IssuerUnavailable();
+            }
+            $state['probe'] = $now + self::COOLDOWN;
+            $this->store($state);
+            $answer = $this->fetch($this->issuer . '/.well-known/openid-configuration');
+            $found = ['keys' => $answer['jwks_uri'] ?? null, 'userinfo' => $answer['userinfo_endpoint'] ?? null];
+            if (($answer['issuer'] ?? null) !== $this->issuer || !$this->below($found)) {
+                throw new IssuerUnavailable();
+            }
+            $state['endpoints'] = $found;
+            $this->store($state);
+        }
+        return $state['endpoints'][$name];
+    }
+
+    private function fetch(string $url): ?array
+    {
+        try {
+            return ($this->fetch)($url);
+        } catch (LoginRejected) {
+            throw new IssuerUnavailable();
+        }
+    }
+
+    private function below(mixed $endpoints): bool
+    {
+        foreach (['keys', 'userinfo'] as $name) {
+            $url = is_array($endpoints) ? $endpoints[$name] ?? null : null;
+            if (!is_string($url) || !str_starts_with($url, $this->issuer)
+                || !preg_match('~^(/[A-Za-z0-9_-]+)+$~D', substr($url, strlen($this->issuer)))) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private function restore(int $now): array
@@ -97,20 +119,21 @@ final class KeyCache
         if ($this->load !== null) {
             try {
                 $state = ($this->load)() ?? $state;
-                if ($state !== null) {
-                    self::import($state['jwks'] ?? null);
-                }
             } catch (Throwable) {
                 $state = null;
             }
         }
         // Never trust a stored deadline beyond what this class would have written.
         if (!is_array($state) || ($state['issuer'] ?? null) !== $this->issuer
+            || self::import($state['jwks'] ?? null) === null
+            || (isset($state['endpoints']) && !$this->below($state['endpoints']))
             || !is_int($state['until'] ?? null) || $state['until'] > $now + self::LIFETIME
-            || !is_int($state['retry'] ?? null) || $state['retry'] > $now + self::COOLDOWN) {
-            return ['issuer' => $this->issuer, 'jwks' => ['keys' => []], 'until' => 0, 'retry' => 0];
+            || !is_int($state['retry'] ?? null) || $state['retry'] > $now + self::COOLDOWN
+            || !is_int($state['probe'] ?? null) || $state['probe'] > $now + self::COOLDOWN) {
+            return ['issuer' => $this->issuer, 'endpoints' => null, 'jwks' => ['keys' => []],
+                'until' => 0, 'retry' => 0, 'probe' => 0];
         }
-        return $state;
+        return $state + ['endpoints' => null];
     }
 
     private function store(array $state): void
@@ -126,36 +149,40 @@ final class KeyCache
     }
 
     /**
-     * Accept at most two distinct keys and reject the whole set otherwise.
+     * Accept up to three keys, as published during a rotation. Return null for
+     * the whole set otherwise.
      *
-     * @internal
-     * @return array<string, Key>
+     * @return ?array<string, Key>
      */
-    public static function import(mixed $jwks): array
+    public static function import(mixed $jwks): ?array
     {
         $set = is_array($jwks) ? $jwks['keys'] ?? null : null;
-        if (!is_array($set) || !array_is_list($set) || count($set) > 2) {
-            throw new InvalidArgumentException('Invalid signing key');
+        if (!is_array($set) || !array_is_list($set) || count($set) > self::MAX_KEYS) {
+            return null;
         }
         $keys = [];
         foreach ($set as $key) {
             if (!is_array($key) || !is_string($key['kid'] ?? null) || $key['kid'] === ''
                 || strlen($key['kid']) > 256 || isset($keys[$key['kid']])
-                || ($key['kty'] ?? null) !== 'RSA'
-                || ($key['alg'] ?? 'RS256') !== 'RS256'
-                || ($key['use'] ?? 'sig') !== 'sig'
-                || ($key['key_ops'] ?? ['verify']) !== ['verify']
+                || ($key['kty'] ?? null) !== 'RSA' || ($key['e'] ?? null) !== 'AQAB'
+                || (array_key_exists('alg', $key) && $key['alg'] !== 'RS256')
+                || (array_key_exists('use', $key) && $key['use'] !== 'sig')
+                || (array_key_exists('key_ops', $key)
+                    && (!is_array($key['key_ops']) || !in_array('verify', $key['key_ops'], true)))
                 || array_intersect(['d', 'p', 'q', 'dp', 'dq', 'qi', 'oth'], array_keys($key))
-                || !is_string($key['n'] ?? null) || !is_string($key['e'] ?? null)
-                || !preg_match('/^[a-zA-Z0-9_-]{342,1366}$/D', $key['n'])
-                || !preg_match('/^[a-zA-Z0-9_-]{1,12}$/D', $key['e'])) {
-                throw new InvalidArgumentException('Invalid signing key');
+                || !is_string($key['n'] ?? null) || !preg_match('/^[a-zA-Z0-9_-]{342,683}$/D', $key['n'])) {
+                return null;
             }
             try {
-                $keys[$key['kid']] = JWK::parseKey($key, 'RS256');
+                $public = JWK::parseKey(['kty' => 'RSA', 'n' => $key['n'], 'e' => 'AQAB'], 'RS256');
+                $bits = openssl_pkey_get_details($public->getKeyMaterial())['bits'] ?? 0;
             } catch (Throwable) {
-                throw new InvalidArgumentException('Invalid signing key');
+                return null;
             }
+            if ($bits < 2048 || $bits > 4096) {
+                return null;
+            }
+            $keys[$key['kid']] = $public;
         }
         return $keys;
     }

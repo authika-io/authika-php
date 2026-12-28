@@ -21,8 +21,16 @@ $reply = $replies[$_SERVER['REQUEST_URI']] ?? $replies;
 if ($status === 0) {
     sleep(1);
 }
-http_response_code($status ?: 200);
+http_response_code($status > 0 ? $status : 200);
 if ($status === 302) {
     header('Location: /followed');
+}
+if ($status === -1) {
+    foreach (str_split($body) as $byte) {
+        echo $byte;
+        flush();
+        usleep(50000);
+    }
+    return;
 }
 echo $body;

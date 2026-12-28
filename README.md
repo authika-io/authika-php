@@ -1,13 +1,11 @@
 # Authika PHP backend SDK
 
-This Composer library verifies one synthetic Authika sign-in against the
-[local demo issuer](https://github.com/authika-io/authika/blob/main/docs/oidc-demo.md).
-It trusts only the two loopback fixtures, east and west. Anyone on the same
-host can impersonate a demo identity. Run in isolation without real credentials.
+This Composer library checks sign-ins of one Authika realm. It is a pre-release
+without a human security review, so do not use it for real identities yet.
 
 ## Install from a local checkout
 
-Use PHP 8.2+ with OpenSSL, HTTP streams enabled and Composer 2. In your
+Use PHP 8.2+ with the cURL and OpenSSL extensions and Composer 2. In your
 application, point Composer at the extracted SDK directory. Set the path
 repository version explicitly when using a source ZIP without Git metadata.
 
@@ -16,59 +14,76 @@ composer config repositories.authika '{"type":"path","url":"../authika-php","opt
 composer require authika/authika-php:dev-main
 ```
 
-## Handle a callback
+## Check a sign-in
 
-Verify state, browser binding, issuer and PKCE in your callback handler.
-Atomically consume the server-side transaction before exchanging its code.
-Never accept keys, issuer or audience from the callback. Use only tokens obtained
-directly from the token endpoint.
+Verify state, browser binding and PKCE in your callback handler. Atomically
+consume the server-side transaction before exchanging its code. Issuer and
+audience come from trusted configuration, never from the callback. Use only
+tokens obtained directly from the token endpoint.
 
 ```php
-use Authika\KeyCache;
-use Authika\Login;
+use Authika\Client;
+use Authika\IssuerUnavailable;
+use Authika\LoginRejected;
 
-$eastKeys = new KeyCache('http://127.0.0.1:8081/east');
-$login = new Login(
-    'http://127.0.0.1:8081/east',
-    'east-web',
-    $eastKeys,
-    $pendingNonce,
-    timeout: 3.0
-);
-$subject = $login->verify($tokens['id_token'], $tokens['access_token']);
+$client = new Client('https://login.example.com/realms/demo', 'web');
+
+try {
+    $identity = $client->login($pendingNonce)->verify($tokens['id_token'], $tokens['access_token']);
+    // Use both $identity->issuer and $identity->subject for the account key.
+} catch (LoginRejected) {
+    // The sign-in is invalid.
+} catch (IssuerUnavailable) {
+    // The issuer gave no usable answer. The person can try again later.
+}
 ```
 
-The login checks RS256, key ID, issuer, exact audience, nonce, subject,
-issuance time and expiry. It sends the opaque access token only to that
-realm's UserInfo route and requires the same subject. Redirects are
-disabled. The timeout applies to socket operations. Bound total execution
-time separately. A failure consumes the login. Require fresh authorization
-instead of retrying the same callback. Do not log request data or traces.
+The call checks the ID token first. Only then does it send the access token to
+the issuer and require the same person. `$client->userInfo($accessToken)` checks
+again later that the session is alive. A failure consumes the login, so start a
+new authorization. Do not log request data or traces.
+
+| Argument | Meaning |
+| --- | --- |
+| `timeout` | Limit for each whole request, three seconds by default and at most ten |
+| `jwks` | One to three trusted keys, which replace the lookup at the issuer |
+| `load`, `save` | Shared store for public keys, see below |
+
+The issuer needs HTTPS. HTTP works only on `127.0.0.1` and `[::1]`. Its
+endpoints come from the discovery document and must lie below the issuer.
+Requests use no redirects, proxies or retries.
+
+ID tokens need RS256, the exact issuer, a sole audience, the nonce, a subject and
+a lifetime of at most 300 seconds. Issue times up to 60 seconds ahead are
+accepted, because clocks differ. The shared rules are in the
+[SDK contract](https://github.com/authika-io/authika/blob/main/docs/sdk-contract.md).
+
+`Client::demo` accepts only the two
+[synthetic issuers](https://github.com/authika-io/authika/blob/main/docs/oidc-demo.md)
+on port 8081 with their web clients.
 
 ## Key rotation
 
-Keys are cached for 60 seconds. Lookups start at most every five
-seconds, also for unknown key IDs, and concurrent callers share one. Both keys
-of a rotation are accepted. An outage leaves unexpired keys usable, and an
-empty or malformed key set clears the cache at once, so sign-in fails closed.
-A revoked key can stay trusted for up to 60 seconds when nothing triggers a
-lookup.
+Keys are cached for 60 seconds. Lookups start at most every five seconds, also
+for unknown key IDs. All keys of a rotation are accepted. An outage leaves
+unexpired keys usable, and an empty or malformed key set clears the cache at
+once, so sign-in fails closed. A revoked key can stay trusted for up to 60
+seconds when nothing triggers a lookup.
 
-PHP forgets objects between requests, so give the cache a shared store. The
-closures receive and return a plain array. Protect that store like
-configuration, because whoever can write to it controls sign-in. Simultaneous
-requests with an empty store can each start one lookup.
+PHP forgets objects between requests, so give the client a shared store. The
+closures receive and return a plain array with public keys and endpoints. Protect
+that store like configuration, because whoever can write to it controls sign-in.
+Simultaneous requests with an empty store can each start one lookup.
 
 ```php
 // $pool is any PSR-6 pool, such as Symfony's cache.app.
-$eastKeys = new KeyCache(
-    'http://127.0.0.1:8081/east',
-    load: fn () => $pool->getItem('authika.east')->get(),
-    save: fn (array $state) => $pool->save($pool->getItem('authika.east')->set($state)->expiresAfter(120)),
+$client = new Client(
+    'https://login.example.com/realms/demo',
+    'web',
+    load: fn () => $pool->getItem('authika.demo')->get(),
+    save: fn (array $state) => $pool->save($pool->getItem('authika.demo')->set($state)->expiresAfter(120)),
 );
 ```
-
-You can pass a trusted JWKS array with one or two keys instead to pin them.
 
 ## Admin client
 
@@ -81,9 +96,9 @@ use Authika\Admin;
 
 $users = (new Admin('east', $credential))->users;
 $record = $users->create('alice', 'demo');
-$users->disable('alice', $record['version']);
+$users->disable('alice', $record->version);
 foreach ($users->all() as $user) {
-    echo $user['id'], PHP_EOL;
+    echo $user->id, PHP_EOL;
 }
 ```
 
@@ -121,11 +136,19 @@ return [
 ```yaml
 # config/packages/authika.yaml
 authika:
-    realm: east # or west
-    # Optional: cache pool for public keys, and socket timeout in seconds.
+    issuer: https://login.example.com/realms/demo
+    audience: web
+    # Optional: cache pool for public keys, and limit per request in seconds.
     cache: cache.app
     timeout: 3.0
-    # Optional: enables the Authika\Admin service.
+```
+
+For the local demo set `realm` to `east` or `west` instead of `issuer` and
+`audience`. Only then can the `Authika\Admin` service be enabled.
+
+```yaml
+authika:
+    realm: east
     admin_credential: '%env(trim:file:AUTHIKA_ADMIN_CREDENTIAL_FILE)%'
 ```
 
@@ -137,16 +160,17 @@ authenticator. It keeps a one-use nonce in the browser session.
 $nonce = $this->signIn->start($request->getSession());
 
 // In the authenticator, after checking state and exchanging the code with PKCE.
-$subject = $this->signIn->finish($request->getSession(), $tokens);
+$identity = $this->signIn->finish($request->getSession(), $tokens);
 ```
 
-- `finish` throws Symfony's `AuthenticationException` with the same message for
-  every failure. Each `start` allows one attempt, also after a failure or an
+- `finish` throws `SignInUnavailable` when the issuer gives no usable answer and
+  Symfony's plain `AuthenticationException` for every other failure. Each `start` allows one attempt, also after a failure or an
   outage.
 - Two simultaneous callbacks are only serialized when the session handler
   locks, as PHP's file handler does. With others, such as Redis, consume your
   own transaction atomically first.
-- Resolve users by the pair of configured issuer and verified subject.
+- Resolve users by the pair `$identity->issuer` and `$identity->subject`.
+- Inject `Authika\Client` to check a session again later.
 - Requests share public keys and the lookup cooldown through the cache pool.
   Whoever can write to that pool controls sign-in.
 - Inject `Authika\Admin` to manage users and clients. The whole credential
@@ -164,10 +188,11 @@ loopback ports 8081 and 8082, which must be free.
 
 `php tests/live.php` accepts a single synthetic JSON object on stdin with
 `issuer`, `audience`, `nonce`, `id_token` and `access_token`. The
-runner checks the fixture subject and rejects reuse. Keep tokens out of
+runner checks the fixture subject and rejects reuse. `php tests/cases.php` runs
+the cases that all backend SDKs share. Keep tokens out of
 command arguments and shell history. `php tests/live-admin.php` exercises a
 running administration example.
 
 Distributed replay prevention, code exchange and a ready-made Symfony
-authenticator are outside this demo. Human security review is required before
-extending it to production. Related issue [#150](https://github.com/authika-io/authika/issues/150).
+authenticator are not included. Human security review is required before
+production use. Related issue [#150](https://github.com/authika-io/authika/issues/150).
