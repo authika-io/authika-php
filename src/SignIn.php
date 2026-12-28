@@ -136,7 +136,8 @@ final class SignIn
         return rtrim(strtr(base64_encode($bytes), '+/', '-_'), '=');
     }
 
-    private static function redirect(string $value): string
+    /** @internal */
+    public static function redirect(string $value): string
     {
         $url = preg_match('/^[!-~]{1,2048}$/D', $value) ? parse_url($value) : false;
         $host = $url['host'] ?? '';

@@ -251,10 +251,48 @@ $identity = $this->signIn->finish($request->getSession(), $tokens);
   configuration to its cache directory. Credentials of another realm are
   refused.
 
+## Laravel integration
+
+The package contains an optional service provider for Laravel 12 and 13. Laravel
+discovers it, and it stays inactive without an issuer.
+
+```sh
+# .env
+AUTHIKA_ISSUER=https://login.example.com/realms/demo
+AUTHIKA_AUDIENCE=web
+AUTHIKA_REDIRECT_URI=https://app.example.com/callback
+```
+
+```php
+use Authika\Identity;
+
+Route::middleware('authika')->get('/account', function (Request $request) {
+    return $request->attributes->get(Identity::class)->subject;
+});
+```
+
+- It adds the routes `/login`, the path of the redirect URI and `/logout`, which accepts
+  only POST with `@csrf`. Guarded routes belong to the `web` group.
+- The middleware sends browsers without a session to `/login` and answers everyone
+  else with 401. A refused sign-in is 403, an unavailable issuer 503.
+- A sign-in empties the session and gives it a new ID. Tokens stay in the session on
+  the server for one hour at most (`lifetime`). The `cookie` session driver is refused,
+  because it would give them to the browser. A sign-out elsewhere takes effect here only
+  after that hour. `Authika\Client::userInfo` checks at once.
+- Public keys and pending sign-ins are in the cache. Several servers need a shared
+  one with an atomic `add`, such as Redis, Memcached or a database. Whoever can write to it
+  controls sign-in.
+- Inject `Authika\Laravel\WebSignIn` and call `session($request)` for the whole session,
+  for example for its access token. Do not refresh it there, because another request can
+  use the same one.
+- `php artisan vendor:publish --tag=authika-config` copies the settings.
+
+A complete application in one file is `examples/laravel.php`.
+
 ## Testing and limits
 
 Run `composer install`, `composer test` and `composer audit --locked` in the
-SDK root. The tests boot a Symfony 7.4 kernel. The exact JWT dependency version
+SDK root. The tests boot a Symfony 7.4 kernel and a Laravel 12 application. The exact JWT dependency version
 is intentional. Review library updates and rerun tests before changing it. The isolated test process
 generates disposable signing keys and starts PHP's development server on
 loopback ports 8081 and 8082, which must be free.
