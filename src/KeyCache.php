@@ -25,7 +25,8 @@ final class KeyCache
     private const MAX_KEYS = 3;
     private const NAMES = ['keys' => 'jwks_uri', 'userinfo' => 'userinfo_endpoint',
         'authorization' => 'authorization_endpoint', 'token' => 'token_endpoint',
-        'revocation' => 'revocation_endpoint', 'endSession' => 'end_session_endpoint'];
+        'revocation' => 'revocation_endpoint', 'endSession' => 'end_session_endpoint',
+        'introspection' => 'introspection_endpoint'];
 
     private ?array $state = null;
 

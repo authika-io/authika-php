@@ -63,7 +63,7 @@ final class Session
     {
         $token = $this->end();
         if ($token !== null) {
-            $this->signIn->post('revocation', ['token' => $token]);
+            $this->signIn->revoke($token);
         }
     }
 

@@ -1,8 +1,8 @@
 <?php
 declare(strict_types=1);
 
-// Runs one sign-in at a time for the shared flow test. One JSON command and one answer per line.
-use Authika\{Client, IssuerUnavailable, LoginRejected, TransactionStore};
+// Runs sign-ins and machine clients for the shared live tests. One JSON command and one answer per line.
+use Authika\{Client, Inspection, IssuerUnavailable, LoginRejected, TransactionStore};
 
 require dirname(__DIR__) . '/vendor/autoload.php';
 
@@ -22,7 +22,9 @@ $store = new class implements TransactionStore {
         return $value;
     }
 };
-$signIn = $session = null;
+$report = fn(Inspection $found): array =>
+    ['active' => $found->active, 'client_id' => $found->clientId, 'scopes' => $found->scopes];
+$signIn = $session = $tokens = $inspector = null;
 while (($line = fgets(STDIN)) !== false) {
     $in = json_decode($line, true, 8, JSON_THROW_ON_ERROR);
     try {
@@ -49,6 +51,23 @@ while (($line = fgets(STDIN)) !== false) {
             case 'sign_out':
                 $session->signOut();
                 $answer = new stdClass();
+                break;
+            case 'service':
+                $tokens = (new Client($in['issuer'], $in['audience']))->serviceTokens($in['client_secret'], $in['scope']);
+                $answer = new stdClass();
+                break;
+            case 'get':
+                $answer = ['access_token' => $tokens->get(), 'shared' => true];
+                break;
+            case 'inspector':
+                $inspector = (new Client($in['issuer'], $in['audience']))->inspector($in['client_secret']);
+                $answer = new stdClass();
+                break;
+            case 'inspect':
+                $answer = $report($inspector->inspect($in['token']));
+                break;
+            case 'authorize':
+                $answer = $report($inspector->authorize($in['header'], $in['scope']));
         }
     } catch (LoginRejected) {
         $answer = ['error' => 'denied'];

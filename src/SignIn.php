@@ -11,19 +11,22 @@ final class SignIn
 {
     private const LIFETIME = 600;
 
+    private readonly Endpoint $endpoint;
+
     /** @internal */
     public function __construct(
         private readonly Client $client,
         private readonly string $redirectUri,
         private readonly TransactionStore $store,
-        #[SensitiveParameter] private readonly ?string $clientSecret,
+        #[SensitiveParameter] ?string $clientSecret,
         private readonly string $scope
     ) {
         self::redirect($redirectUri);
         if (strlen($scope) > 256 || !preg_match('/^openid( [a-z_]+)*$/D', $scope)
-            || ($clientSecret !== null && !self::opaque($clientSecret))) {
+            || ($clientSecret !== null && !Endpoint::opaque($clientSecret))) {
             throw new InvalidArgumentException('Invalid sign-in options');
         }
+        $this->endpoint = new Endpoint($client, $clientSecret);
     }
 
     /** Create a sign-in for one browser and redirect it to the URL of the result. */
@@ -55,7 +58,7 @@ final class SignIn
     public function finish(#[SensitiveParameter] ?string $handle, #[SensitiveParameter] string $query): Session
     {
         // Consumed before anything else, so that a failed callback cannot be repeated.
-        $pending = $handle !== null && self::opaque($handle) ? $this->store->take($handle) : null;
+        $pending = $handle !== null && Endpoint::opaque($handle) ? $this->store->take($handle) : null;
         if ($pending === null) {
             throw new LoginRejected();
         }
@@ -87,7 +90,7 @@ final class SignIn
             }
         }
         if ($saved['issuer'] !== $this->client->issuer || $saved['audience'] !== $this->client->audience
-            || !self::opaque($saved['access_token']) || !self::opaque($saved['refresh_token'])) {
+            || !Endpoint::opaque($saved['access_token']) || !Endpoint::opaque($saved['refresh_token'])) {
             throw new LoginRejected();
         }
         return new Session($this, new Identity($saved['issuer'], $saved['subject']), $saved['id_token'],
@@ -110,30 +113,22 @@ final class SignIn
         return $this->client->endpoint('endSession') . '?' . http_build_query($fields);
     }
 
-    /** Send a form once. A lost answer may have consumed the code or token. @internal */
-    public function post(string $endpoint, #[SensitiveParameter] array $form): ?array
+    /** @internal */
+    public function revoke(#[SensitiveParameter] string $token): void
     {
-        if ($this->clientSecret === null) {
-            $form['client_id'] = $this->client->audience;
-        }
-        return $this->client->post($endpoint, $form, $this->clientSecret);
+        $this->endpoint->post('revocation', ['token' => $token]);
     }
 
     /** @internal */
     public function tokens(#[SensitiveParameter] array $form): array
     {
-        $answer = $this->post('token', $form);
+        $answer = $this->endpoint->post('token', $form);
         $type = $answer['token_type'] ?? null;
-        if (!is_string($type) || strtolower($type) !== 'bearer' || !self::opaque($answer['access_token'] ?? null)
-            || !self::opaque($answer['refresh_token'] ?? null)) {
+        if (!is_string($type) || strtolower($type) !== 'bearer' || !Endpoint::opaque($answer['access_token'] ?? null)
+            || !Endpoint::opaque($answer['refresh_token'] ?? null)) {
             throw new LoginRejected();
         }
         return $answer;
-    }
-
-    private static function opaque(mixed $value): bool
-    {
-        return is_string($value) && preg_match('/^[A-Za-z0-9_-]{1,256}$/D', $value) === 1;
     }
 
     private static function encode(string $bytes): string

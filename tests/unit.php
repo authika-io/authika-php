@@ -93,3 +93,4 @@ require __DIR__ . '/cache.php';
 require __DIR__ . '/http.php';
 require __DIR__ . '/symfony.php';
 require __DIR__ . '/flow.php';
+require __DIR__ . '/machine.php';

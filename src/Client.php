@@ -125,6 +125,30 @@ final class Client
         return new SignIn($this, $redirectUri, $store, $clientSecret, $scope);
     }
 
+    /**
+     * Get access tokens for this machine client. The audience is its client ID.
+     *
+     * The closures share the token between PHP requests. Protect that store
+     * like a password.
+     *
+     * @param ?Closure(): ?array $load
+     * @param ?Closure(array): void $save
+     */
+    public function serviceTokens(
+        #[SensitiveParameter] string $clientSecret,
+        string $scope,
+        ?Closure $load = null,
+        ?Closure $save = null
+    ): ServiceTokens {
+        return new ServiceTokens($this, $clientSecret, $scope, $load, $save);
+    }
+
+    /** Check access tokens of requests to this API. The audience is its client ID. */
+    public function inspector(#[SensitiveParameter] string $clientSecret): Inspector
+    {
+        return new Inspector($this, $clientSecret);
+    }
+
     /** @internal */
     public function endpoint(string $name): string
     {
