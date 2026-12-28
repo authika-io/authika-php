@@ -48,7 +48,7 @@ foreach ([
     'multi-audience' => ['aud' => ['east-web', 'west-web']],
     'nonce' => ['nonce' => 'other'],
     'subject' => ['sub' => ''],
-    'future' => ['iat' => $now + 90],
+    'future' => ['iat' => $now + 90], 'not yet valid' => ['nbf' => $now + 90],
     'expired' => ['exp' => $now - 1],
     'lifetime' => ['exp' => $now + 330],
     'time type' => ['exp' => (string) ($now + 120)],

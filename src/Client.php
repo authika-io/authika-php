@@ -139,10 +139,12 @@ final class Client
         }
         $issued = $claims['iat'] ?? null;
         $expires = $claims['exp'] ?? null;
+        $starts = array_key_exists('nbf', $claims) ? $claims['nbf'] : 0;
         $now = time();
         if (($claims['iss'] ?? null) !== $this->issuer || $audience !== $this->audience
             || ($claims['nonce'] ?? null) !== $nonce || !self::text($claims['sub'] ?? null)
-            || !is_int($issued) || !is_int($expires) || $issued > $now + self::CLOCK_SKEW || $expires <= $now
+            || !is_int($issued) || !is_int($expires) || !is_int($starts)
+            || $starts > $now + self::CLOCK_SKEW || $issued > $now + self::CLOCK_SKEW || $expires <= $now
             || $expires <= $issued || $expires - $issued > self::MAX_LIFETIME) {
             throw new LoginRejected();
         }
