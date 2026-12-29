@@ -1,6 +1,6 @@
 {
     "name": "authika/authika-php",
-    "description": "Authika backend SDK for PHP and Symfony",
+    "description": "Authika backend SDK for PHP, Symfony and Laravel",
     "license": "Apache-2.0",
     "type": "library",
     "require": {
@@ -11,12 +11,15 @@
     },
     "require-dev": {
         "symfony/framework-bundle": "^7.4",
-        "symfony/security-core": "^7.4"
+        "symfony/security-core": "^7.4",
+        "laravel/framework": "^12.0"
     },
     "suggest": {
+        "laravel/framework": "Version 12 or 13, for the Laravel service provider",
         "symfony/framework-bundle": "Version 7.4, for the Symfony bundle",
         "symfony/security-core": "Version 7.4, for the Symfony bundle"
     },
     "autoload": {"psr-4": {"Authika\\": "src/"}},
+    "extra": {"laravel": {"providers": ["Authika\\Laravel\\AuthikaServiceProvider"]}},
     "scripts": {"test": "@php tests/unit.php"}
 }

@@ -14,7 +14,52 @@ composer config repositories.authika '{"type":"path","url":"../authika-php","opt
 composer require authika/authika-php:dev-main
 ```
 
-## Check a sign-in
+## Sign in
+
+```php
+use Authika\Client;
+
+// Issuer and audience come from trusted configuration, never from the callback.
+$client = new Client('https://login.example.com/realms/demo', 'web');
+$signIn = $client->signIn('https://app.example.com/callback');
+
+// Login page: remember the handle for this browser and redirect to the URL.
+session_start();
+$start = $signIn->start();
+$_SESSION['handle'] = $start->handle;
+header('Location: ' . $start->url);
+
+// Callback page: pass the handle and the raw query of the request.
+session_start();
+$session = $signIn->finish($_SESSION['handle'] ?? null, $_SERVER['QUERY_STRING']);
+session_regenerate_id(true);
+$_SESSION['authika'] = $session->save();
+
+// Later requests
+$session = $signIn->resume($_SESSION['authika']);
+$accessToken = $session->refresh();
+$_SESSION['authika'] = $session->save();
+$session->signOut();
+```
+
+- Keep the handle in an `HttpOnly`, `Secure`, `SameSite=Lax` cookie or in the server-side
+  session. It ties the callback to the browser that started it.
+- `finish` uses up the sign-in, even when it fails. Start again after any error.
+- A failed refresh ends the session, because the issuer may already have used up
+  the token. Do not refresh the same saved session in two requests at once.
+- Save the session on the server after every refresh and protect it like a
+  password. Only one process may refresh it at a time.
+- Sign-out ends local access at once. `IssuerUnavailable` then means that the issuer
+  did not confirm it.
+- The default `SessionStore` keeps up to ten pending sign-ins in the PHP session. It
+  is atomic only when the session handler locks, as PHP's file handler does. Pass
+  your own `TransactionStore` with an atomic `take` otherwise.
+- `clientSecret` authenticates an application that has a secret. `scope` starts
+  with `openid`, the default.
+
+## Check tokens yourself
+
+Use this when other code handles the redirect and the code exchange.
 
 Verify state, browser binding and PKCE in your callback handler. Atomically
 consume the server-side transaction before exchanging its code. Issuer and
@@ -84,6 +129,34 @@ $client = new Client(
     save: fn (array $state) => $pool->save($pool->getItem('authika.demo')->set($state)->expiresAfter(120)),
 );
 ```
+
+## Machine clients
+
+A service without a person gets its own access tokens, and an API checks the
+tokens of its callers. In both cases the audience is the client ID of your own
+service. So far only the
+[synthetic issuer](https://github.com/authika-io/authika/blob/main/docs/oidc-demo.md)
+offers this, not the sign-in service.
+
+```php
+$tokens = (new Client($issuer, 'east-service'))->serviceTokens($clientSecret, 'demo.read');
+$accessToken = $tokens->get();
+
+$inspector = (new Client($issuer, 'east-inspector'))->inspector($apiSecret);
+$caller = $inspector->authorize($_SERVER['HTTP_AUTHORIZATION'] ?? null, 'demo.read');
+echo $caller->clientId;
+```
+
+- `get` keeps the token until 30 seconds before it expires, or half of a
+  shorter life. PHP forgets it after the request unless you pass `load` and `save`
+  closures as for public keys. Protect that store like a password. An outage leaves an unexpired token usable, and a
+  failed request is repeated after five seconds at the earliest.
+- `authorize` checks the `Authorization` header and one scope. `inspect` only
+  returns what the issuer says about a token: active, client ID and scopes.
+- `LoginRejected` means that the token or scope is missing. `IssuerUnavailable` means that
+  the issuer gave no clear answer, so grant nothing. Refused credentials of the
+  API itself also count as unavailable.
+- Inspections are never cached, so a revocation counts at once.
 
 ## Admin client
 
@@ -178,10 +251,50 @@ $identity = $this->signIn->finish($request->getSession(), $tokens);
   configuration to its cache directory. Credentials of another realm are
   refused.
 
+## Laravel integration
+
+The package contains an optional service provider for Laravel 12 and 13. Laravel
+discovers it, and it stays inactive without an issuer.
+
+```sh
+# .env
+AUTHIKA_ISSUER=https://login.example.com/realms/demo
+AUTHIKA_AUDIENCE=web
+AUTHIKA_REDIRECT_URI=https://app.example.com/callback
+```
+
+```php
+use Authika\Identity;
+
+Route::middleware('authika')->get('/account', function (Request $request) {
+    return $request->attributes->get(Identity::class)->subject;
+});
+```
+
+- It adds the routes `/login`, the path of the redirect URI and `/logout`, which accepts
+  only POST with `@csrf`. Guarded routes belong to the `web` group.
+- The middleware sends browsers without a session to `/login` and answers everyone
+  else with 401. A refused sign-in is 403, an unavailable issuer 503.
+- A sign-in empties the session and gives it a new ID. Tokens stay in the session on
+  the server for one hour at most (`lifetime`). The `cookie` session driver is refused,
+  because it would give them to the browser. A sign-out elsewhere takes effect here only
+  after that hour. `Authika\Client::userInfo` checks at once.
+- Public keys and pending sign-ins are in the cache. Several servers need a shared
+  one with an atomic `add`, such as Redis, Memcached or a database. Whoever can write to it
+  controls sign-in.
+- Inject `Authika\Laravel\WebSignIn` and call `session($request)` for the whole session,
+  for example for its access token. Do not refresh it there, because another request can
+  use the same one.
+- `php artisan vendor:publish --tag=authika-config` copies the settings.
+- An application with a client secret sets `AUTHIKA_CLIENT_SECRET`. `php artisan config:cache`
+  writes it to `bootstrap/cache` in plain text, so protect that directory.
+
+A complete application in one file is `examples/laravel.php`.
+
 ## Testing and limits
 
 Run `composer install`, `composer test` and `composer audit --locked` in the
-SDK root. The tests boot a Symfony 7.4 kernel. The exact JWT dependency version
+SDK root. The tests boot a Symfony 7.4 kernel and a Laravel 12 application. The exact JWT dependency version
 is intentional. Review library updates and rerun tests before changing it. The isolated test process
 generates disposable signing keys and starts PHP's development server on
 loopback ports 8081 and 8082, which must be free.
@@ -189,10 +302,9 @@ loopback ports 8081 and 8082, which must be free.
 `php tests/live.php` accepts a single synthetic JSON object on stdin with
 `issuer`, `audience`, `nonce`, `id_token` and `access_token`. The
 runner checks the fixture subject and rejects reuse. `php tests/cases.php` runs
-the cases that all backend SDKs share. Keep tokens out of
+the cases that all backend SDKs share, and `php tests/flow-runner.php` whole sign-ins. Keep tokens out of
 command arguments and shell history. `php tests/live-admin.php` exercises a
 running administration example.
 
-Distributed replay prevention, code exchange and a ready-made Symfony
-authenticator are not included. Human security review is required before
+A ready-made Symfony authenticator is not included. Human security review is required before
 production use. Related issue [#150](https://github.com/authika-io/authika/issues/150).

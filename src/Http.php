@@ -15,7 +15,8 @@ final class Http
         float $timeout,
         int $limit,
         #[\SensitiveParameter] ?string $bearer = null,
-        #[\SensitiveParameter] ?array $form = null
+        #[\SensitiveParameter] ?array $form = null,
+        #[\SensitiveParameter] ?string $basic = null
     ): ?array {
         $body = '';
         $fits = true;
@@ -30,7 +31,8 @@ final class Http
             CURLOPT_FORBID_REUSE => true,
             CURLOPT_CONNECTTIMEOUT_MS => $milliseconds,
             CURLOPT_TIMEOUT_MS => $milliseconds,
-            CURLOPT_HTTPHEADER => $bearer === null ? [] : ['Authorization: Bearer ' . $bearer],
+            CURLOPT_HTTPHEADER => $basic !== null ? ['Authorization: Basic ' . base64_encode($basic)]
+                : ($bearer === null ? [] : ['Authorization: Bearer ' . $bearer]),
             CURLOPT_WRITEFUNCTION => static function ($handle, string $chunk) use (&$body, &$fits, $limit): int {
                 $fits = strlen($body) + strlen($chunk) <= $limit;
                 $body .= $fits ? $chunk : '';
@@ -56,8 +58,28 @@ final class Http
      */
     public static function json(string $url, float $timeout, #[\SensitiveParameter] ?string $bearer = null): ?array
     {
-        [$status, $body] = self::send($url, $timeout, 16384, $bearer) ?? [0, null];
-        if ($status === 401 || $status === 403) {
+        return self::object(self::send($url, $timeout, 16384, $bearer), [401, 403]);
+    }
+
+    /**
+     * Send a form once. HTTP 400 and 401 mean that the issuer refused it.
+     *
+     * @throws LoginRejected
+     * @throws IssuerUnavailable
+     */
+    public static function post(
+        string $url,
+        float $timeout,
+        #[\SensitiveParameter] array $form,
+        #[\SensitiveParameter] ?string $basic
+    ): ?array {
+        return self::object(self::send($url, $timeout, 16384, null, $form, $basic), [400, 401]);
+    }
+
+    private static function object(#[\SensitiveParameter] ?array $reply, array $refusals): ?array
+    {
+        [$status, $body] = $reply ?? [0, null];
+        if (in_array($status, $refusals, true)) {
             throw new LoginRejected();
         }
         if ($status !== 200) {

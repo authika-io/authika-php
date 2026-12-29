@@ -74,7 +74,9 @@ final class Client
         if ((self::DEMO[$issuer] ?? null) !== $audience) {
             throw new InvalidArgumentException('Invalid issuer');
         }
-        $endpoints = ['keys' => $issuer . '/keys', 'userinfo' => $issuer . '/userinfo'];
+        $endpoints = ['keys' => $issuer . '/keys', 'userinfo' => $issuer . '/userinfo',
+            'authorization' => $issuer . '/authorize', 'token' => $issuer . '/token',
+            'revocation' => $issuer . '/revoke'];
         $client = new self($issuer, $audience, $timeout, $jwks);
         $client->cache = self::cache($issuer, $timeout, $endpoints, $load, $save);
         return $client;
@@ -111,6 +113,54 @@ final class Client
             throw new LoginRejected();
         }
         return new Identity($this->issuer, $subject);
+    }
+
+    /** Handle the whole sign-in. The redirect URI must equal the registered one. */
+    public function signIn(
+        string $redirectUri,
+        TransactionStore $store = new SessionStore(),
+        #[SensitiveParameter] ?string $clientSecret = null,
+        string $scope = 'openid'
+    ): SignIn {
+        return new SignIn($this, $redirectUri, $store, $clientSecret, $scope);
+    }
+
+    /**
+     * Get access tokens for this machine client. The audience is its client ID.
+     *
+     * The closures share the token between PHP requests. Protect that store
+     * like a password.
+     *
+     * @param ?Closure(): ?array $load
+     * @param ?Closure(array): void $save
+     */
+    public function serviceTokens(
+        #[SensitiveParameter] string $clientSecret,
+        string $scope,
+        ?Closure $load = null,
+        ?Closure $save = null
+    ): ServiceTokens {
+        return new ServiceTokens($this, $clientSecret, $scope, $load, $save);
+    }
+
+    /** Check access tokens of requests to this API. The audience is its client ID. */
+    public function inspector(#[SensitiveParameter] string $clientSecret): Inspector
+    {
+        return new Inspector($this, $clientSecret);
+    }
+
+    /** @internal */
+    public function endpoint(string $name): string
+    {
+        return $this->cache->locate($name);
+    }
+
+    /** @internal */
+    public function post(string $name, #[SensitiveParameter] array $form, #[SensitiveParameter] ?string $secret): ?array
+    {
+        // Form-encoded before joining (RFC 6749 section 2.3.1). Secrets need no encoding.
+        return Http::post($this->endpoint($name), $this->timeout, $form,
+            $secret === null ? null : urlencode($this->audience) . ':' . $secret);
     }
 
     /** @internal Use Login::verify, which also consumes the nonce and checks the session. */
